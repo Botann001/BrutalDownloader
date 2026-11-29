@@ -33,6 +33,8 @@ android {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    implementation("androidx.media3:media3-muxer:1.11.1")
+    implementation("androidx.media3:media3-common:1.11.1")
     implementation(libs.androidx.core.ktx)
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.11.0")

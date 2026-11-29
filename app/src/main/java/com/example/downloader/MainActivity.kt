@@ -6,10 +6,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMuxer
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.MediaFormatUtil
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.muxer.BufferInfo
+import androidx.media3.muxer.Mp4Muxer
 import org.schabi.newpipe.extractor.MediaFormat as NewPipeMediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -1156,10 +1160,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private suspend fun muxMp4Tracks(videoFile: File, audioFile: File, outputFile: File) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
+        var muxer: Mp4Muxer? = null
+        var outputStream: java.io.FileOutputStream? = null
         try {
             videoExtractor.setDataSource(videoFile.absolutePath)
             audioExtractor.setDataSource(audioFile.absolutePath)
@@ -1177,16 +1183,18 @@ class MainActivity : AppCompatActivity() {
             videoExtractor.selectTrack(videoSrcIndex)
             audioExtractor.selectTrack(audioSrcIndex)
 
-            val activeMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val fos = java.io.FileOutputStream(outputFile)
+            outputStream = fos
+            val activeMuxer = Mp4Muxer.Builder(fos).build()
             muxer = activeMuxer
-            val videoDstIndex = activeMuxer.addTrack(videoFormat)
-            val audioDstIndex = activeMuxer.addTrack(audioFormat)
-            activeMuxer.start()
+            val videoDstIndex = activeMuxer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(videoFormat))
+            val audioDstIndex = activeMuxer.addTrack(MediaFormatUtil.createFormatFromMediaFormat(audioFormat))
 
             copyMuxTrack(videoExtractor, videoFormat, activeMuxer, videoDstIndex)
             copyMuxTrack(audioExtractor, audioFormat, activeMuxer, audioDstIndex)
 
-            activeMuxer.stop()
+            activeMuxer.close()
+            muxer = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
@@ -1194,16 +1202,18 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             throw IOException("Gagal menggabungkan video & audio YouTube: ${e.message}", e)
         } finally {
-            try { muxer?.release() } catch (_: Exception) {}
+            try { muxer?.close() } catch (_: Exception) {}
+            try { outputStream?.close() } catch (_: Exception) {}
             try { videoExtractor.release() } catch (_: Exception) {}
             try { audioExtractor.release() } catch (_: Exception) {}
         }
     }
 
+    @OptIn(UnstableApi::class)
     private suspend fun copyMuxTrack(
         extractor: MediaExtractor,
         format: MediaFormat,
-        muxer: MediaMuxer,
+        muxer: Mp4Muxer,
         dstTrackIndex: Int
     ) {
         val maxInput = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -1211,19 +1221,20 @@ class MainActivity : AppCompatActivity() {
         } else 0
         val bufferSize = maxOf(maxInput, 512 * 1024).coerceIn(256 * 1024, 16 * 1024 * 1024)
         val buffer = ByteBuffer.allocate(bufferSize)
-        val bufferInfo = MediaCodec.BufferInfo()
-        var lastPts = -1L
         while (true) {
             currentCoroutineContext().ensureActive()
-            bufferInfo.offset = 0
+            buffer.clear()
             val sampleSize = extractor.readSampleData(buffer, 0)
             if (sampleSize < 0) break
             val pts = extractor.sampleTime.coerceAtLeast(0L)
-            bufferInfo.presentationTimeUs = if (pts > lastPts) pts else lastPts + 1L
-            lastPts = bufferInfo.presentationTimeUs
-            bufferInfo.size = sampleSize
-            bufferInfo.flags = extractor.sampleFlags
-            muxer.writeSampleData(dstTrackIndex, buffer, bufferInfo)
+            val flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                C.BUFFER_FLAG_KEY_FRAME
+            } else {
+                0
+            }
+            buffer.position(0)
+            buffer.limit(sampleSize)
+            muxer.writeSampleData(dstTrackIndex, buffer, BufferInfo(pts, sampleSize, flags))
             extractor.advance()
         }
     }
