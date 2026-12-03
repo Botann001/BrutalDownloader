@@ -3,13 +3,13 @@
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <solid android:color="@color/brutalAccentDark" />
-            <stroke android:width="3dp" android:color="@color/brutalInk" />
+            <stroke android:width="3dp" android:color="@color/brutalPopText" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@color/brutalAccent" />
-            <stroke android:width="3dp" android:color="@color/brutalInk" />
+            <stroke android:width="3dp" android:color="@color/brutalPopText" />
         </shape>
     </item>
 </selector>

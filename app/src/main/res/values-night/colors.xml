@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brutalBackground">#121218</color>
+    <color name="brutalCard">#1C1C26</color>
+    <color name="brutalInk">#F4F0E6</color>
+    <color name="brutalBorder">#E8E3D9</color>
+    <color name="brutalShadow">#000000</color>
+    <color name="brutalPopText">#111111</color>
+    <color name="brutalAccent">#6B4EFF</color>
+    <color name="brutalAccentDark">#5538E6</color>
+    <color name="brutalPop">#C6FF3D</color>
+    <color name="brutalPopDark">#B0EB26</color>
+    <color name="brutalForeground">#F4F0E6</color>
+    <color name="brutalMuted">#B0ACA3</color>
+    <color name="brutalHint">#7F7B72</color>
+    <color name="brutalConsoleBg">#09090D</color>
+    <color name="brutalConsoleBorder">#4A4A62</color>
+    <color name="brutalConsoleText">#F4F0E6</color>
+    <color name="brutalGreen">#C6FF3D</color>
+    <color name="brutalAccentYellow">#C6FF3D</color>
+</resources>

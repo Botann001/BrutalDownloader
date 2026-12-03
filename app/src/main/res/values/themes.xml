@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Downloader" parent="Theme.MaterialComponents.Light.NoActionBar">
+    <style name="Theme.Downloader" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="colorPrimary">@color/brutalAccent</item>
         <item name="colorPrimaryVariant">@color/brutalAccentDark</item>
         <item name="colorOnPrimary">#FFFFFF</item>

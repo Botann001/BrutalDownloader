@@ -16,6 +16,7 @@ if "--smoke-test" in sys.argv:
 
 from PySide6.QtCore import (
     QObject,
+    QSettings,
     QStandardPaths,
     Qt,
     QThread,
@@ -127,12 +128,86 @@ QToolTip { background: #C6FF3D; color: #111111; border: 2px solid #111111; }
 """
 
 
-def add_hard_shadow(widget: QWidget, offset: int = 5) -> None:
+DARK_STYLE = """
+QWidget { background: #121218; color: #F4F0E6; font-family: Consolas, monospace; font-size: 12px; }
+QDialog { background: #121218; }
+QLabel { background: transparent; color: #F4F0E6; }
+QLabel#badge {
+    background: #C6FF3D; color: #111111; border: 2px solid #E8E3D9;
+    padding: 3px 8px; font-size: 10px; font-weight: bold;
+}
+QLabel#brandTop { color: #F4F0E6; font-size: 22px; font-weight: bold; }
+QLabel#brandBox {
+    background: #6B4EFF; color: #FFFFFF; border: 2px solid #E8E3D9;
+    padding: 3px 10px; font-size: 18px; font-weight: bold;
+}
+QLabel#title { font-size: 24px; font-weight: bold; color: #F4F0E6; }
+QLabel#muted { color: #B0ACA3; }
+QLabel#section { color: #F4F0E6; font-weight: bold; }
+QLabel#accentNote { color: #C6FF3D; font-weight: bold; }
+QLabel#status {
+    background: #C6FF3D; color: #111111; border: 2px solid #E8E3D9;
+    padding: 6px 12px; font-weight: bold;
+}
+QFrame#sidebar { background: #1C1C26; border-right: 3px solid #E8E3D9; }
+QFrame#card { background: #1C1C26; border: 3px solid #E8E3D9; }
+QLineEdit, QComboBox, QListWidget {
+    background: #121218; color: #F4F0E6; border: 2px solid #E8E3D9; padding: 9px;
+    selection-background-color: #6B4EFF; selection-color: #FFFFFF;
+}
+QLineEdit:focus, QComboBox:focus, QListWidget:focus { border: 2px solid #C6FF3D; }
+QPlainTextEdit {
+    background: #09090D; color: #F4F0E6; border: 3px solid #4A4A62; padding: 10px;
+    selection-background-color: #C6FF3D; selection-color: #111111;
+}
+QComboBox::drop-down { border-left: 2px solid #E8E3D9; width: 26px; background: #C6FF3D; }
+QComboBox QAbstractItemView {
+    background: #1C1C26; color: #F4F0E6; border: 2px solid #E8E3D9;
+    selection-background-color: #6B4EFF; selection-color: #FFFFFF;
+}
+QPushButton {
+    background: #1C1C26; color: #F4F0E6; border: 2px solid #E8E3D9;
+    padding: 9px 14px; font-weight: bold;
+}
+QPushButton:hover { background: #2A2A38; }
+QPushButton:pressed { background: #363648; }
+QPushButton#primary { color: #FFFFFF; background: #6B4EFF; border: 3px solid #E8E3D9; padding: 11px 16px; }
+QPushButton#primary:hover { background: #5538E6; }
+QPushButton#primary:disabled { color: #7F7B72; background: #242430; border: 2px solid #4A4A5E; }
+QPushButton#pop { color: #111111; background: #C6FF3D; border: 2px solid #111111; }
+QPushButton#pop:hover { background: #B8F22C; }
+QPushButton#cancel { color: #FF7A70; background: #1C1C26; border: 2px solid #FF7A70; }
+QPushButton#cancel:hover { background: #381C1E; }
+QPushButton:disabled { color: #7F7B72; background: #242430; border: 2px solid #4A4A5E; }
+QRadioButton {
+    background: #1C1C26; color: #F4F0E6; border: 2px solid #E8E3D9;
+    padding: 7px 14px; font-weight: bold; spacing: 0px;
+}
+QRadioButton::indicator { width: 0px; height: 0px; margin: 0px; border: none; }
+QRadioButton:hover { background: #2A2A38; }
+QRadioButton:checked { background: #6B4EFF; color: #FFFFFF; border: 2px solid #E8E3D9; }
+QRadioButton:disabled { color: #7F7B72; background: #242430; border: 2px solid #4A4A5E; }
+QCheckBox { spacing: 8px; background: transparent; color: #F4F0E6; font-weight: bold; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 2px solid #E8E3D9; background: #121218; }
+QCheckBox::indicator:checked { background: #C6FF3D; border: 2px solid #E8E3D9; }
+QProgressBar {
+    background: #1C1C26; color: #F4F0E6; border: 3px solid #E8E3D9;
+    min-height: 22px; text-align: center; font-weight: bold;
+}
+QProgressBar::chunk { background: #6B4EFF; }
+QSplitter::handle { background: #E8E3D9; height: 2px; }
+QScrollArea { border: none; background: transparent; }
+QToolTip { background: #C6FF3D; color: #111111; border: 2px solid #111111; }
+"""
+
+
+def add_hard_shadow(widget: QWidget, offset: int = 5) -> QGraphicsDropShadowEffect:
     shadow = QGraphicsDropShadowEffect(widget)
     shadow.setBlurRadius(0)
     shadow.setOffset(offset, offset)
     shadow.setColor(QColor("#111111"))
     widget.setGraphicsEffect(shadow)
+    return shadow
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -266,7 +341,11 @@ class MainWindow(QMainWindow):
         self._selected: list[Any] = []
         self._inspected: dict[str, Any] | None = None
         self._last_destination: Path | None = None
+        self._shadows: list[QGraphicsDropShadowEffect] = []
+        self._settings = QSettings("BrutalDownloader", "Desktop")
+        self._dark_mode = bool(self._settings.value("dark_mode", False, type=bool))
         self._build_ui()
+        self.apply_theme(self._dark_mode, persist=False)
         self._update_controls()
         self.append_log("Siap. Tempel URL, inspeksi media, lalu unduh pilihan Anda.")
 
@@ -305,9 +384,16 @@ class MainWindow(QMainWindow):
         heading.addWidget(label("AMBIL. SIMPAN. SELESAI.", "title"))
         heading.addWidget(label("TikTok / Instagram / YouTube / X / Facebook", "muted"))
         header.addLayout(heading, 1)
+        header_actions = QHBoxLayout()
+        header_actions.setSpacing(8)
+        self.theme_button = QPushButton("Mode Gelap")
+        self.theme_button.setAccessibleName("Ubah tema")
+        self.theme_button.clicked.connect(self.toggle_theme)
         about = QPushButton("Tentang")
         about.clicked.connect(self.show_about)
-        header.addWidget(about, 0, Qt.AlignmentFlag.AlignTop)
+        header_actions.addWidget(self.theme_button)
+        header_actions.addWidget(about)
+        header.addLayout(header_actions, 0)
         content.addLayout(header)
         splitter = QSplitter(Qt.Orientation.Vertical)
         content.addWidget(splitter, 1)
@@ -321,7 +407,7 @@ class MainWindow(QMainWindow):
 
         url_card = QFrame()
         url_card.setObjectName("card")
-        add_hard_shadow(url_card, 5)
+        self._shadows.append(add_hard_shadow(url_card, 5))
         url_card_layout = QVBoxLayout(url_card)
         url_card_layout.setContentsMargins(14, 12, 14, 12)
         url_card_layout.setSpacing(8)
@@ -344,7 +430,7 @@ class MainWindow(QMainWindow):
 
         options_card = QFrame()
         options_card.setObjectName("card")
-        add_hard_shadow(options_card, 5)
+        self._shadows.append(add_hard_shadow(options_card, 5))
         options_card_layout = QVBoxLayout(options_card)
         options_card_layout.setContentsMargins(14, 12, 14, 12)
         options_card_layout.setSpacing(8)
@@ -384,7 +470,7 @@ class MainWindow(QMainWindow):
 
         dest_card = QFrame()
         dest_card.setObjectName("card")
-        add_hard_shadow(dest_card, 5)
+        self._shadows.append(add_hard_shadow(dest_card, 5))
         dest_card_layout = QVBoxLayout(dest_card)
         dest_card_layout.setContentsMargins(14, 12, 14, 12)
         dest_card_layout.setSpacing(8)
@@ -459,6 +545,22 @@ class MainWindow(QMainWindow):
         if hasattr(self, "sidebar"):
             self.sidebar.setVisible(self.width() >= 980)
         super().resizeEvent(event)
+
+    def apply_theme(self, dark: bool, persist: bool = True) -> None:
+        self._dark_mode = bool(dark)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(DARK_STYLE if self._dark_mode else STYLE)
+        shadow_color = QColor("#000000") if self._dark_mode else QColor("#111111")
+        for shadow in self._shadows:
+            shadow.setColor(shadow_color)
+        self.theme_button.setText("Mode Terang" if self._dark_mode else "Mode Gelap")
+        if persist:
+            self._settings.setValue("dark_mode", self._dark_mode)
+
+    @Slot()
+    def toggle_theme(self) -> None:
+        self.apply_theme(not self._dark_mode)
 
     @Slot()
     def paste_url(self) -> None:

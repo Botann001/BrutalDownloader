@@ -3,6 +3,9 @@
     <color name="brutalBackground">#F4F0E6</color>
     <color name="brutalCard">#FFFFFF</color>
     <color name="brutalInk">#111111</color>
+    <color name="brutalBorder">#111111</color>
+    <color name="brutalShadow">#111111</color>
+    <color name="brutalPopText">#111111</color>
     <color name="brutalAccent">#5B3DF5</color>
     <color name="brutalAccentDark">#472CD9</color>
     <color name="brutalPop">#C6FF3D</color>
@@ -10,7 +13,9 @@
     <color name="brutalForeground">#111111</color>
     <color name="brutalMuted">#4A463E</color>
     <color name="brutalHint">#6B665B</color>
-    <color name="brutalBorder">#111111</color>
+    <color name="brutalConsoleBg">#111111</color>
+    <color name="brutalConsoleBorder">#111111</color>
+    <color name="brutalConsoleText">#F4F0E6</color>
     <color name="brutalGreen">#C6FF3D</color>
     <color name="brutalAccentYellow">#C6FF3D</color>
 </resources>

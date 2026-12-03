@@ -2,13 +2,13 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:left="6dp" android:top="6dp">
         <shape android:shape="rectangle">
-            <solid android:color="@color/brutalInk" />
+            <solid android:color="@color/brutalShadow" />
         </shape>
     </item>
     <item android:right="6dp" android:bottom="6dp">
         <shape android:shape="rectangle">
             <solid android:color="@color/brutalCard" />
-            <stroke android:width="3dp" android:color="@color/brutalInk" />
+            <stroke android:width="3dp" android:color="@color/brutalBorder" />
             <padding android:left="16dp" android:top="16dp" android:right="16dp" android:bottom="16dp" />
         </shape>
     </item>

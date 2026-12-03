@@ -33,6 +33,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.*
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bannerDescTextView: TextView
     private lateinit var playMediaButton: Button
     private lateinit var closeBannerButton: View
+    private lateinit var themeToggleButton: TextView
     private lateinit var platformChips: Map<String, TextView>
     private lateinit var qualityChips: Map<String, TextView>
     private var selectedPlatformKey: String = "AUTO-DETECT"
@@ -102,8 +104,24 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        val prefs = getSharedPreferences("brutal_prefs", Context.MODE_PRIVATE)
+        val isDarkMode = prefs.getBoolean("dark_mode", false)
+        AppCompatDelegate.setDefaultNightMode(
+            if (isDarkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        themeToggleButton = findViewById(R.id.themeToggleButton)
+        themeToggleButton.text = if (isDarkMode) "☀ TERANG" else "☾ GELAP"
+        applySquashAndStretch(themeToggleButton) {
+            val nextDark = !prefs.getBoolean("dark_mode", false)
+            prefs.edit().putBoolean("dark_mode", nextDark).apply()
+            AppCompatDelegate.setDefaultNightMode(
+                if (nextDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+            )
+            recreate()
+        }
 
         urlEditText = findViewById(R.id.urlEditText)
         pasteButton = findViewById(R.id.pasteButton)
