@@ -1,11 +1,13 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Downloader" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.Downloader" parent="Theme.MaterialComponents.Light.NoActionBar">
         <item name="colorPrimary">@color/brutalAccent</item>
-        <item name="colorPrimaryVariant">@color/brutalAccent</item>
+        <item name="colorPrimaryVariant">@color/brutalAccentDark</item>
         <item name="colorOnPrimary">#FFFFFF</item>
         <item name="android:statusBarColor">@color/brutalBackground</item>
         <item name="android:navigationBarColor">@color/brutalBackground</item>
         <item name="android:windowBackground">@color/brutalBackground</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

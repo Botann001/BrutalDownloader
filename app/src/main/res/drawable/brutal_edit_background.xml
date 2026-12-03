@@ -1,8 +1,27 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#1A1A1A" />
-    <stroke android:width="3dp" android:color="@color/brutalAccent" />
-    <corners android:radius="0dp" />
-    <padding android:left="14dp" android:top="12dp" android:right="14dp" android:bottom="12dp" />
-</shape>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <layer-list>
+            <item>
+                <shape android:shape="rectangle">
+                    <stroke android:width="3dp" android:color="@color/brutalPop" />
+                    <solid android:color="@color/brutalPop" />
+                </shape>
+            </item>
+            <item android:left="3dp" android:top="3dp" android:right="3dp" android:bottom="3dp">
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/brutalBackground" />
+                    <stroke android:width="3dp" android:color="@color/brutalInk" />
+                    <padding android:left="14dp" android:top="10dp" android:right="14dp" android:bottom="10dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/brutalBackground" />
+            <stroke android:width="3dp" android:color="@color/brutalInk" />
+            <padding android:left="14dp" android:top="10dp" android:right="14dp" android:bottom="10dp" />
+        </shape>
+    </item>
+</selector>

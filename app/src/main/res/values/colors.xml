@@ -1,12 +1,16 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brutalBackground">#101010</color>
-    <color name="brutalCard">#1A1A1A</color>
-    <color name="brutalAccent">#FF5722</color>
-    <color name="brutalAccentYellow">#FFE600</color>
-    <color name="brutalForeground">#F5F5F5</color>
-    <color name="brutalHint">#777777</color>
-    <color name="brutalBorder">#FF5722</color>
-    <color name="brutalGreen">#00E676</color>
-    <color name="brutalDarkGreen">#004D25</color>
+    <color name="brutalBackground">#F4F0E6</color>
+    <color name="brutalCard">#FFFFFF</color>
+    <color name="brutalInk">#111111</color>
+    <color name="brutalAccent">#5B3DF5</color>
+    <color name="brutalAccentDark">#472CD9</color>
+    <color name="brutalPop">#C6FF3D</color>
+    <color name="brutalPopDark">#B0EB26</color>
+    <color name="brutalForeground">#111111</color>
+    <color name="brutalMuted">#4A463E</color>
+    <color name="brutalHint">#6B665B</color>
+    <color name="brutalBorder">#111111</color>
+    <color name="brutalGreen">#C6FF3D</color>
+    <color name="brutalAccentYellow">#C6FF3D</color>
 </resources>

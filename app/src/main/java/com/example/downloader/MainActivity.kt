@@ -22,6 +22,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -51,12 +53,10 @@ import kotlin.coroutines.resume
 class MainActivity : AppCompatActivity() {
 
     private lateinit var urlEditText: EditText
-    private lateinit var pasteButton: Button
-    private lateinit var clearButton: Button
-    private lateinit var sourceSpinner: Spinner
-    private lateinit var resolutionSpinner: Spinner
-    private lateinit var downloadButton: Button
-    private lateinit var downloadAudioButton: Button
+    private lateinit var pasteButton: View
+    private lateinit var clearButton: View
+    private lateinit var downloadButton: View
+    private lateinit var downloadAudioButton: View
     private lateinit var progressBar: ProgressBar
     private lateinit var percentTextView: TextView
     private lateinit var statusTextView: TextView
@@ -68,6 +68,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bannerDescTextView: TextView
     private lateinit var playMediaButton: Button
     private lateinit var closeBannerButton: View
+    private lateinit var platformChips: Map<String, TextView>
+    private lateinit var qualityChips: Map<String, TextView>
+    private var selectedPlatformKey: String = "AUTO-DETECT"
+    private var selectedQualityKey: String = "BEST"
     private var lastSavedMedia: SavedMedia? = null
     private val dismissBannerRunnable = Runnable { dismissBanner() }
 
@@ -75,23 +79,6 @@ class MainActivity : AppCompatActivity() {
     private var pendingAudioOnly: Boolean? = null
     @Volatile
     private var newPipeInitialized = false
-
-    private val platformOptions = arrayOf(
-        "AUTO-DETECT",
-        "TIKTOK",
-        "INSTAGRAM",
-        "YOUTUBE",
-        "TWITTER / X",
-        "FACEBOOK",
-        "DIRECT LINK"
-    )
-
-    private val resolutionOptions = arrayOf(
-        "BEST / MAXIMUM (AVAILABLE)",
-        "HIGH (720P)",
-        "MEDIUM (480P)",
-        "DATA SAVER (360P)"
-    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
@@ -121,8 +108,6 @@ class MainActivity : AppCompatActivity() {
         urlEditText = findViewById(R.id.urlEditText)
         pasteButton = findViewById(R.id.pasteButton)
         clearButton = findViewById(R.id.clearButton)
-        sourceSpinner = findViewById(R.id.sourceSpinner)
-        resolutionSpinner = findViewById(R.id.resolutionSpinner)
         downloadButton = findViewById(R.id.downloadButton)
         downloadAudioButton = findViewById(R.id.downloadAudioButton)
         progressBar = findViewById(R.id.progressBar)
@@ -139,23 +124,46 @@ class MainActivity : AppCompatActivity() {
 
         closeBannerButton.setOnClickListener { dismissBanner() }
 
-        val spinnerAdapter = ArrayAdapter(
-            this,
-            R.layout.brutal_spinner_item,
-            platformOptions
-        ).apply {
-            setDropDownViewResource(R.layout.brutal_spinner_dropdown_item)
-        }
-        sourceSpinner.adapter = spinnerAdapter
+        platformChips = linkedMapOf(
+            "AUTO-DETECT" to findViewById(R.id.chipPlatformAuto),
+            "TIKTOK" to findViewById(R.id.chipPlatformTikTok),
+            "INSTAGRAM" to findViewById(R.id.chipPlatformInstagram),
+            "YOUTUBE" to findViewById(R.id.chipPlatformYouTube),
+            "TWITTER / X" to findViewById(R.id.chipPlatformX),
+            "FACEBOOK" to findViewById(R.id.chipPlatformFacebook)
+        )
+        qualityChips = linkedMapOf(
+            "BEST" to findViewById(R.id.chipQualityBest),
+            "1080P" to findViewById(R.id.chipQuality1080),
+            "720P" to findViewById(R.id.chipQuality720),
+            "480P" to findViewById(R.id.chipQuality480)
+        )
 
-        val resolutionAdapter = ArrayAdapter(
-            this,
-            R.layout.brutal_spinner_item,
-            resolutionOptions
-        ).apply {
-            setDropDownViewResource(R.layout.brutal_spinner_dropdown_item)
+        platformChips.forEach { (key, view) ->
+            view.setOnClickListener {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                selectPlatformChip(key)
+            }
         }
-        resolutionSpinner.adapter = resolutionAdapter
+        qualityChips.forEach { (key, view) ->
+            view.setOnClickListener {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                selectQualityChip(key)
+            }
+        }
+        selectPlatformChip("AUTO-DETECT")
+        selectQualityChip("BEST")
+
+        urlEditText.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val text = s?.toString()?.trim().orEmpty()
+                if (downloadButton.isEnabled) {
+                    percentTextView.text = if (text.isNotEmpty()) "1/1 FILE" else "0/1 FILE"
+                }
+            }
+        })
 
         setupWebView()
 
@@ -168,7 +176,7 @@ class MainActivity : AppCompatActivity() {
                 if (cleanUrl.isNotEmpty()) {
                     urlEditText.setText(cleanUrl)
                     urlEditText.setSelection(cleanUrl.length)
-                    log("> Pasted URL:\n$cleanUrl")
+                    log("> URL ditempel:\n$cleanUrl")
                     autoSelectPlatform(cleanUrl)
                 } else {
                     Toast.makeText(this, "Teks bukan tautan URL!", Toast.LENGTH_SHORT).show()
@@ -181,6 +189,7 @@ class MainActivity : AppCompatActivity() {
         applySquashAndStretch(clearButton) {
             urlEditText.text?.clear()
             previewContainer.visibility = View.GONE
+            percentTextView.text = "0/1 FILE"
             log("> Input dibersihkan. Siap menerima link.")
         }
 
@@ -226,27 +235,25 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun selectPlatformChip(platformKey: String) {
+        selectedPlatformKey = platformKey
+        platformChips.forEach { (key, view) -> view.isSelected = (key == platformKey) }
+    }
+
+    private fun selectQualityChip(qualityKey: String) {
+        selectedQualityKey = qualityKey
+        qualityChips.forEach { (key, view) -> view.isSelected = (key == qualityKey) }
+    }
+
     private fun autoSelectPlatform(url: String) {
         val lower = url.lowercase()
         when {
-            lower.contains("tiktok.com") || lower.contains("douyin.com") -> {
-                sourceSpinner.setSelection(1) // TIKTOK
-            }
-            lower.contains("instagram.com") || lower.contains("instagr.am") -> {
-                sourceSpinner.setSelection(2) // INSTAGRAM
-            }
-            lower.contains("youtube.com") || lower.contains("youtu.be") -> {
-                sourceSpinner.setSelection(3) // YOUTUBE
-            }
-            lower.contains("twitter.com") || lower.contains("x.com") -> {
-                sourceSpinner.setSelection(4) // TWITTER / X
-            }
-            lower.contains("facebook.com") || lower.contains("fb.watch") || lower.contains("fb.com") -> {
-                sourceSpinner.setSelection(5) // FACEBOOK
-            }
-            lower.endsWith(".mp4") || lower.endsWith(".mp3") || lower.endsWith(".jpg") -> {
-                sourceSpinner.setSelection(6) // DIRECT LINK
-            }
+            lower.contains("tiktok.com") || lower.contains("douyin.com") -> selectPlatformChip("TIKTOK")
+            lower.contains("instagram.com") || lower.contains("instagr.am") -> selectPlatformChip("INSTAGRAM")
+            lower.contains("youtube.com") || lower.contains("youtu.be") -> selectPlatformChip("YOUTUBE")
+            lower.contains("twitter.com") || lower.contains("x.com") -> selectPlatformChip("TWITTER / X")
+            lower.contains("facebook.com") || lower.contains("fb.watch") || lower.contains("fb.com") -> selectPlatformChip("FACEBOOK")
+            else -> selectPlatformChip("AUTO-DETECT")
         }
     }
 
@@ -268,6 +275,7 @@ class MainActivity : AppCompatActivity() {
         val rawUrl = extractCleanUrl(rawInput)
 
         if (rawUrl.isEmpty()) {
+            log("> Link kosong. Tempel link dulu.")
             Toast.makeText(this, "Masukkan URL terlebih dahulu!", Toast.LENGTH_SHORT).show()
             return
         }
@@ -282,18 +290,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val selectedPlatform = sourceSpinner.selectedItem.toString()
-        val detectedPlatform = if (selectedPlatform == "AUTO-DETECT") {
+        val detectedPlatform = if (selectedPlatformKey == "AUTO-DETECT") {
+            val lower = rawUrl.lowercase()
             when {
-                rawUrl.contains("tiktok.com") || rawUrl.contains("douyin.com") -> "TIKTOK"
-                rawUrl.contains("instagram.com") || rawUrl.contains("instagr.am") -> "INSTAGRAM"
-                rawUrl.contains("youtube.com") || rawUrl.contains("youtu.be") -> "YOUTUBE"
-                rawUrl.contains("twitter.com") || rawUrl.contains("x.com") -> "TWITTER / X"
-                rawUrl.contains("facebook.com") || rawUrl.contains("fb.watch") || rawUrl.contains("fb.com") -> "FACEBOOK"
+                lower.contains("tiktok.com") || lower.contains("douyin.com") -> "TIKTOK"
+                lower.contains("instagram.com") || lower.contains("instagr.am") -> "INSTAGRAM"
+                lower.contains("youtube.com") || lower.contains("youtu.be") -> "YOUTUBE"
+                lower.contains("twitter.com") || lower.contains("x.com") -> "TWITTER / X"
+                lower.contains("facebook.com") || lower.contains("fb.watch") || lower.contains("fb.com") -> "FACEBOOK"
                 else -> "DIRECT LINK"
             }
         } else {
-            selectedPlatform
+            selectedPlatformKey
         }
 
         progressBar.visibility = View.VISIBLE
@@ -303,8 +311,9 @@ class MainActivity : AppCompatActivity() {
         downloadButton.isEnabled = false
         downloadAudioButton.isEnabled = false
 
-        val selectedResolution = resolutionSpinner.selectedItem.toString()
-        log("> [1/3] Memproses: $detectedPlatform [$selectedResolution]\n> URL: $rawUrl")
+        val selectedResolution = selectedQualityKey
+        val qualityLabel = if (selectedResolution == "BEST") "MAKS" else selectedResolution
+        log("> [1/3] Memproses: $detectedPlatform [$qualityLabel]\n> URL: $rawUrl")
 
         downloadScope.launch {
             try {
@@ -320,7 +329,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val selected = if (resolved.size > 1) chooseMediaItems(resolved, detectedPlatform) else resolved
                 if (selected == null) {
-                    percentTextView.visibility = View.GONE
+                    percentTextView.text = "0/1 FILE"
                     log("> Download dibatalkan. Tidak ada file yang diunduh.")
                     return@launch
                 }
@@ -357,7 +366,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                percentTextView.visibility = View.GONE
+                percentTextView.text = "ERROR"
                 log("> [!] ERROR: ${e.message ?: "Unknown error"}")
                 Toast.makeText(this@MainActivity, "Gagal: ${e.message}", Toast.LENGTH_LONG).show()
             } finally {
@@ -798,7 +807,8 @@ class MainActivity : AppCompatActivity() {
         val videoId = YouTubeStreamParser.extractVideoId(url)
             ?: throw IOException("Tautan YouTube tidak valid")
         val targetHeight = when {
-            resolution.contains("BEST") -> null
+            resolution.contains("BEST") || resolution.contains("MAKS") -> null
+            resolution.contains("1080") -> 1080
             resolution.contains("720") -> 720
             resolution.contains("480") -> 480
             else -> 360
