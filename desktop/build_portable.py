@@ -31,16 +31,16 @@ def main() -> int:
 
     _app = QGuiApplication.instance() or QGuiApplication([])
     image = QImage(256, 256, QImage.Format.Format_ARGB32)
-    image.fill(QColor("#101010"))
+    image.fill(QColor("#F4F0E6"))
     painter = QPainter(image)
-    painter.fillRect(QRect(12, 12, 232, 232), QColor("#FFE600"))
-    painter.fillRect(QRect(24, 24, 208, 208), QColor("#101010"))
+    painter.fillRect(QRect(14, 14, 228, 228), QColor("#111111"))
+    painter.fillRect(QRect(24, 24, 200, 200), QColor("#5B3DF5"))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor("#FF5722"))
-    painter.drawPolygon(QPolygon([QPoint(108, 48), QPoint(148, 48), QPoint(148, 126),
-                                  QPoint(184, 126), QPoint(128, 184), QPoint(72, 126),
-                                  QPoint(108, 126)]))
-    painter.fillRect(QRect(62, 196, 132, 14), QColor("#FFE600"))
+    painter.setBrush(QColor("#C6FF3D"))
+    painter.drawPolygon(QPolygon([QPoint(108, 52), QPoint(148, 52), QPoint(148, 124),
+                                  QPoint(184, 124), QPoint(128, 180), QPoint(72, 124),
+                                  QPoint(108, 124)]))
+    painter.fillRect(QRect(68, 192, 120, 16), QColor("#FFFFFF"))
     painter.end()
     if not image.save(str(icon), "ICO"):
         raise SystemExit("Gagal membuat ikon aplikasi.")

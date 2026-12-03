@@ -24,7 +24,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QCloseEvent, QDesktopServices, QFont
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -54,38 +55,84 @@ from PySide6.QtWidgets import (
 
 
 STYLE = """
-QWidget { background: #101010; color: #EEEEEE; font-family: Consolas, monospace; font-size: 12px; }
-QLabel { background: transparent; }
-QLabel#brand { color: #FFE600; font-size: 23px; font-weight: bold; }
-QLabel#title { font-size: 25px; font-weight: bold; }
-QLabel#muted { color: #AAAAAA; }
-QLabel#section { color: #FFE600; font-weight: bold; }
-QLabel#status { color: #FFE600; border: 1px solid #555; padding: 6px 10px; }
-QFrame#sidebar { border-right: 2px solid #FFE600; }
-QFrame#card { background: #191919; border: 1px solid #444; }
-QLineEdit, QComboBox, QListWidget, QPlainTextEdit {
-    background: #191919; border: 1px solid #626262; padding: 9px; selection-background-color: #FFE600;
-    selection-color: #101010;
+QWidget { background: #F4F0E6; color: #111111; font-family: Consolas, monospace; font-size: 12px; }
+QDialog { background: #F4F0E6; }
+QLabel { background: transparent; color: #111111; }
+QLabel#badge {
+    background: #C6FF3D; color: #111111; border: 2px solid #111111;
+    padding: 3px 8px; font-size: 10px; font-weight: bold;
 }
-QLineEdit:focus, QComboBox:focus, QListWidget:focus { border: 1px solid #FFE600; }
-QComboBox::drop-down { border: 0; width: 24px; }
-QComboBox QAbstractItemView { background: #191919; selection-background-color: #FFE600; selection-color: #101010; }
-QPushButton { background: #242424; border: 1px solid #777; padding: 10px 14px; font-weight: bold; }
-QPushButton:hover { background: #363636; border-color: #FFE600; }
-QPushButton:pressed { background: #555; }
-QPushButton#primary { color: #101010; background: #FFE600; border: 2px solid #FFE600; }
-QPushButton#primary:hover { background: #FFF36A; }
-QPushButton#cancel { color: #FF5722; border-color: #FF5722; }
-QPushButton:disabled { color: #777; background: #202020; border-color: #3A3A3A; }
-QCheckBox, QRadioButton { spacing: 7px; background: transparent; }
-QCheckBox::indicator, QRadioButton::indicator { width: 15px; height: 15px; border: 1px solid #888; background: #191919; }
-QCheckBox::indicator:checked, QRadioButton::indicator:checked { background: #FFE600; border: 2px solid #FFE600; }
-QProgressBar { background: #191919; border: 1px solid #666; min-height: 20px; text-align: center; }
-QProgressBar::chunk { background: #FF5722; }
-QSplitter::handle { background: #444; height: 3px; }
-QScrollArea { border: none; }
-QToolTip { background: #FFE600; color: #101010; border: 1px solid #101010; }
+QLabel#brandTop { color: #111111; font-size: 22px; font-weight: bold; }
+QLabel#brandBox {
+    background: #5B3DF5; color: #FFFFFF; border: 2px solid #111111;
+    padding: 3px 10px; font-size: 18px; font-weight: bold;
+}
+QLabel#title { font-size: 24px; font-weight: bold; color: #111111; }
+QLabel#muted { color: #4A463E; }
+QLabel#section { color: #111111; font-weight: bold; }
+QLabel#accentNote { color: #5B3DF5; font-weight: bold; }
+QLabel#status {
+    background: #C6FF3D; color: #111111; border: 2px solid #111111;
+    padding: 6px 12px; font-weight: bold;
+}
+QFrame#sidebar { background: #FFFFFF; border-right: 3px solid #111111; }
+QFrame#card { background: #FFFFFF; border: 3px solid #111111; }
+QLineEdit, QComboBox, QListWidget {
+    background: #F4F0E6; color: #111111; border: 2px solid #111111; padding: 9px;
+    selection-background-color: #5B3DF5; selection-color: #FFFFFF;
+}
+QLineEdit:focus, QComboBox:focus, QListWidget:focus { border: 2px solid #5B3DF5; }
+QPlainTextEdit {
+    background: #111111; color: #F4F0E6; border: 3px solid #111111; padding: 10px;
+    selection-background-color: #C6FF3D; selection-color: #111111;
+}
+QComboBox::drop-down { border-left: 2px solid #111111; width: 26px; background: #C6FF3D; }
+QComboBox QAbstractItemView {
+    background: #FFFFFF; color: #111111; border: 2px solid #111111;
+    selection-background-color: #5B3DF5; selection-color: #FFFFFF;
+}
+QPushButton {
+    background: #FFFFFF; color: #111111; border: 2px solid #111111;
+    padding: 9px 14px; font-weight: bold;
+}
+QPushButton:hover { background: #E9E4D8; }
+QPushButton:pressed { background: #D7D1C2; }
+QPushButton#primary { color: #FFFFFF; background: #5B3DF5; border: 3px solid #111111; padding: 11px 16px; }
+QPushButton#primary:hover { background: #4B2EE0; }
+QPushButton#primary:disabled { color: #7C776B; background: #E5E0D5; border: 2px solid #A8A295; }
+QPushButton#pop { color: #111111; background: #C6FF3D; border: 2px solid #111111; }
+QPushButton#pop:hover { background: #B8F22C; }
+QPushButton#cancel { color: #B42318; background: #FFFFFF; border: 2px solid #B42318; }
+QPushButton#cancel:hover { background: #FEE4E2; }
+QPushButton:disabled { color: #7C776B; background: #E5E0D5; border: 2px solid #A8A295; }
+QRadioButton {
+    background: #FFFFFF; color: #111111; border: 2px solid #111111;
+    padding: 7px 14px; font-weight: bold; spacing: 0px;
+}
+QRadioButton::indicator { width: 0px; height: 0px; margin: 0px; border: none; }
+QRadioButton:hover { background: #EAE6DC; }
+QRadioButton:checked { background: #5B3DF5; color: #FFFFFF; border: 2px solid #111111; }
+QRadioButton:disabled { color: #7C776B; background: #E5E0D5; border: 2px solid #A8A295; }
+QCheckBox { spacing: 8px; background: transparent; color: #111111; font-weight: bold; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 2px solid #111111; background: #FFFFFF; }
+QCheckBox::indicator:checked { background: #C6FF3D; border: 2px solid #111111; }
+QProgressBar {
+    background: #FFFFFF; color: #111111; border: 3px solid #111111;
+    min-height: 22px; text-align: center; font-weight: bold;
+}
+QProgressBar::chunk { background: #C6FF3D; }
+QSplitter::handle { background: #111111; height: 2px; }
+QScrollArea { border: none; background: transparent; }
+QToolTip { background: #C6FF3D; color: #111111; border: 2px solid #111111; }
 """
+
+
+def add_hard_shadow(widget: QWidget, offset: int = 5) -> None:
+    shadow = QGraphicsDropShadowEffect(widget)
+    shadow.setBlurRadius(0)
+    shadow.setOffset(offset, offset)
+    shadow.setColor(QColor("#111111"))
+    widget.setGraphicsEffect(shadow)
 
 
 def label(text: str, name: str = "", wrap: bool = False) -> QLabel:
@@ -206,8 +253,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Brutal Downloader")
-        self.resize(1100, 850)
-        self.setMinimumSize(660, 620)
+        self.resize(1120, 880)
+        self.setMinimumSize(680, 640)
         self._thread: QThread | None = None
         self._worker: Worker | None = None
         self._cancel = threading.Event()
@@ -231,14 +278,21 @@ class MainWindow(QMainWindow):
         shell.setSpacing(0)
         self.sidebar = QFrame()
         self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(205)
+        self.sidebar.setFixedWidth(220)
         side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(20, 30, 20, 22)
-        side.addWidget(label("BRUTAL\nDOWNLOADER", "brand"))
-        side.addSpacing(20)
+        side.setContentsMargins(20, 26, 20, 22)
+        badge = label("ALL-IN-ONE EXTRACTOR", "badge")
+        badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        side.addWidget(badge)
+        side.addSpacing(10)
+        side.addWidget(label("Brutal", "brandTop"))
+        brand_box = label("Downloader", "brandBox")
+        brand_box.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        side.addWidget(brand_box)
+        side.addSpacing(22)
         side.addWidget(label("01 / TEMPEL URL\n\n02 / INSPEKSI\n\n03 / PILIH MEDIA\n\n04 / UNDUH", "muted"))
         side.addStretch()
-        side.addWidget(label("TANPA KONVERSI.\nFILE DARI SUMBER.", "section", True))
+        side.addWidget(label("TANPA KONVERSI.\nFILE DARI SUMBER.", "accentNote", True))
         side.addSpacing(12)
         side.addWidget(label("Unduh hanya konten yang Anda miliki atau diizinkan untuk disimpan.", "muted", True))
         shell.addWidget(self.sidebar)
@@ -249,7 +303,7 @@ class MainWindow(QMainWindow):
         header = QHBoxLayout()
         heading = QVBoxLayout()
         heading.addWidget(label("AMBIL. SIMPAN. SELESAI.", "title"))
-        heading.addWidget(label("Media downloader / desktop", "muted"))
+        heading.addWidget(label("TikTok / Instagram / YouTube / X / Facebook", "muted"))
         header.addLayout(heading, 1)
         about = QPushButton("Tentang")
         about.clicked.connect(self.show_about)
@@ -262,25 +316,41 @@ class MainWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         form = QWidget()
         layout = QVBoxLayout(form)
-        layout.setContentsMargins(0, 0, 8, 4)
+        layout.setContentsMargins(2, 2, 12, 8)
         layout.setSpacing(12)
-        layout.addWidget(label("01 / TARGET URL", "section"))
+
+        url_card = QFrame()
+        url_card.setObjectName("card")
+        add_hard_shadow(url_card, 5)
+        url_card_layout = QVBoxLayout(url_card)
+        url_card_layout.setContentsMargins(14, 12, 14, 12)
+        url_card_layout.setSpacing(8)
+        url_card_layout.addWidget(label("01 / TARGET URL", "section"))
         url_row = QHBoxLayout()
         self.url = QLineEdit()
-        self.url.setPlaceholderText("https://…")
+        self.url.setPlaceholderText("Tempel link video / reel / post...")
         self.url.setAccessibleName("URL media")
         self.paste = QPushButton("Tempel")
+        self.paste.setObjectName("pop")
         self.clear = QPushButton("Hapus")
         self.paste.clicked.connect(self.paste_url)
         self.clear.clicked.connect(self.url.clear)
         url_row.addWidget(self.url, 1)
         url_row.addWidget(self.paste)
         url_row.addWidget(self.clear)
-        layout.addLayout(url_row)
-        layout.addWidget(label("Inspeksi/unduh dapat mengirim URL ke resolver pihak ketiga SnapSave / curl-x.", "muted", True))
+        url_card_layout.addLayout(url_row)
+        url_card_layout.addWidget(label("Inspeksi/unduh dapat mengirim URL ke resolver pihak ketiga SnapSave / curl-x.", "muted", True))
+        layout.addWidget(url_card)
+
+        options_card = QFrame()
+        options_card.setObjectName("card")
+        add_hard_shadow(options_card, 5)
+        options_card_layout = QVBoxLayout(options_card)
+        options_card_layout.setContentsMargins(14, 12, 14, 12)
+        options_card_layout.setSpacing(8)
         settings = QHBoxLayout()
         platform_col = QVBoxLayout()
-        platform_col.addWidget(label("PLATFORM", "section"))
+        platform_col.addWidget(label("02 / PLATFORM", "section"))
         self.platform = QComboBox()
         for title, value in [("Deteksi otomatis", "AUTO-DETECT"), ("YouTube", "YOUTUBE"),
                              ("Instagram", "INSTAGRAM"), ("TikTok", "TIKTOK"),
@@ -291,11 +361,11 @@ class MainWindow(QMainWindow):
         platform_col.addWidget(self.platform)
         settings.addLayout(platform_col, 1)
         quality_col = QVBoxLayout()
-        quality_col.addWidget(label("KUALITAS", "section"))
+        quality_col.addWidget(label("03 / KUALITAS", "section"))
         self.quality = QWidget()
         quality_buttons = QHBoxLayout(self.quality)
-        quality_buttons.setContentsMargins(0, 9, 0, 9)
-        quality_buttons.setSpacing(10)
+        quality_buttons.setContentsMargins(0, 0, 0, 0)
+        quality_buttons.setSpacing(8)
         self.quality_group = QButtonGroup(self)
         for text in ("BEST", "720", "480", "360"):
             button = QRadioButton(text)
@@ -306,11 +376,19 @@ class MainWindow(QMainWindow):
                 button.setChecked(True)
         quality_col.addWidget(self.quality)
         settings.addLayout(quality_col, 1)
-        layout.addLayout(settings)
+        options_card_layout.addLayout(settings)
         self.audio = QCheckBox("Audio saja — audio asli, bukan MP3")
-        layout.addWidget(self.audio)
-        layout.addWidget(label("YouTube: hanya kualitas gabungan video + audio yang tersedia. Kualitas adalah preferensi; tanpa janji konversi atau ffmpeg.", "muted", True))
-        layout.addWidget(label("02 / FOLDER TUJUAN", "section"))
+        options_card_layout.addWidget(self.audio)
+        options_card_layout.addWidget(label("YouTube: otomatis menggabungkan MP4 HD + M4A bila FFmpeg tersedia di sistem.", "muted", True))
+        layout.addWidget(options_card)
+
+        dest_card = QFrame()
+        dest_card.setObjectName("card")
+        add_hard_shadow(dest_card, 5)
+        dest_card_layout = QVBoxLayout(dest_card)
+        dest_card_layout.setContentsMargins(14, 12, 14, 12)
+        dest_card_layout.setSpacing(8)
+        dest_card_layout.addWidget(label("04 / FOLDER TUJUAN & AKSI", "section"))
         folder_row = QHBoxLayout()
         self.destination = QLineEdit()
         downloads = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
@@ -320,11 +398,12 @@ class MainWindow(QMainWindow):
         self.browse.clicked.connect(self.choose_folder)
         folder_row.addWidget(self.destination, 1)
         folder_row.addWidget(self.browse)
-        layout.addLayout(folder_row)
+        dest_card_layout.addLayout(folder_row)
         self.selection = label("Belum ada media. Inspeksi URL terlebih dahulu.", "muted", True)
-        layout.addWidget(self.selection)
+        dest_card_layout.addWidget(self.selection)
         actions = QHBoxLayout()
         self.inspect = QPushButton("1. Inspeksi")
+        self.inspect.setObjectName("pop")
         self.choose = QPushButton("Pilih media")
         self.download = QPushButton("2. Unduh")
         self.download.setObjectName("primary")
@@ -334,14 +413,15 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.inspect)
         actions.addWidget(self.choose)
         actions.addWidget(self.download, 1)
-        layout.addLayout(actions)
+        dest_card_layout.addLayout(actions)
+        layout.addWidget(dest_card)
         layout.addStretch()
         scroll.setWidget(form)
         splitter.addWidget(scroll)
         console_panel = QWidget()
         console_layout = QVBoxLayout(console_panel)
-        console_layout.setContentsMargins(0, 10, 0, 0)
-        console_layout.addWidget(label("03 / KONSOL AKTIVITAS", "section"))
+        console_layout.setContentsMargins(0, 8, 0, 0)
+        console_layout.addWidget(label("SYS_CONSOLE // AKTIVITAS", "section"))
         self.console = QPlainTextEdit()
         self.console.setReadOnly(True)
         self.console.setPlaceholderText("Aktivitas backend akan muncul di sini.")
@@ -349,7 +429,7 @@ class MainWindow(QMainWindow):
         self.console.setAccessibleName("Konsol aktivitas")
         console_layout.addWidget(self.console)
         splitter.addWidget(console_panel)
-        splitter.setSizes([510, 160])
+        splitter.setSizes([580, 140])
         splitter.setChildrenCollapsible(False)
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
