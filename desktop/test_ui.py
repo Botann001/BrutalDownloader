@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from types import ModuleType
@@ -17,8 +18,9 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 HAS_QT = importlib.util.find_spec("PySide6") is not None
 if HAS_QT:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication, QDialog
-    from main import MainWindow, MediaSelectionDialog, STYLE, Worker, clean_message
+    from main import MainWindow, MediaSelectionDialog, STYLE, Worker, clean_message, normalize_download_url
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,13 @@ class UiTests(unittest.TestCase):
         cls.app.setStyleSheet(STYLE)
 
     def setUp(self):
+        self._temp_dir = tempfile.TemporaryDirectory()
+        settings_path = str(Path(self._temp_dir.name) / "settings.ini")
+        self._settings_patch = patch(
+            "main.QSettings",
+            lambda *args, **kwargs: QSettings(settings_path, QSettings.Format.IniFormat),
+        )
+        self._settings_patch.start()
         self.window = MainWindow()
 
     def tearDown(self):
@@ -73,6 +82,8 @@ class UiTests(unittest.TestCase):
             self.wait_until(lambda: self.window._thread is None)
         self.window.close()
         self.app.processEvents()
+        self._settings_patch.stop()
+        self._temp_dir.cleanup()
 
     def wait_until(self, predicate, timeout=1.5):
         deadline = time.monotonic() + timeout
@@ -247,6 +258,54 @@ class UiTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertFalse(errors[0][1])
         self.assertNotIn("private implementation detail", errors[0][0])
+
+    def test_duplicate_url_normalization_and_redownload_prompt(self):
+        self.assertEqual(
+            normalize_download_url("https://youtu.be/dQw4w9WgXcQ?si=share123"),
+            normalize_download_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&feature=shared"),
+        )
+        self.assertEqual(
+            normalize_download_url("https://www.instagram.com/reel/ABC123/?igsh=xyz"),
+            normalize_download_url("https://instagram.com/reel/ABC123#top"),
+        )
+
+        engine = fake_engine()
+        item = MediaItem("https://example.com/media", "Media", "video", "direct")
+        calls = 0
+
+        def inspect(options, cancel, log):
+            nonlocal calls
+            calls += 1
+            return [item]
+
+        def download(options, selected, cancel, progress, log):
+            progress(100, "Selesai")
+            return [options.destination / "media.mp4"]
+
+        engine.inspect_media = inspect
+        engine.download_media = download
+        self.window.url.setText("https://youtu.be/abc123?si=first")
+        with patch.dict(sys.modules, {"engine": engine}), patch.object(MediaSelectionDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            self.window.inspect_url()
+            self.wait_until(lambda: self.window._thread is None)
+            self.window.download_selected()
+            self.wait_until(lambda: self.window._thread is None)
+
+        self.assertEqual(calls, 1)
+        self.window.url.setText("https://www.youtube.com/watch?v=abc123")
+        with patch.dict(sys.modules, {"engine": engine}), patch.object(self.window, "ask_redownload", return_value=False) as mocked_ask:
+            self.window.inspect_url()
+        mocked_ask.assert_called_once()
+        self.assertEqual(calls, 1)
+        self.assertIn("sudah pernah diunduh", self.window.console.toPlainText())
+
+        with patch.dict(sys.modules, {"engine": engine}), \
+             patch.object(self.window, "ask_redownload", return_value=True) as mocked_yes, \
+             patch.object(MediaSelectionDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            self.window.inspect_url()
+            self.wait_until(lambda: self.window._thread is None)
+        mocked_yes.assert_called_once()
+        self.assertEqual(calls, 2)
 
     def test_cli_smoke_is_offline_and_exits_within_two_seconds(self):
         result = subprocess.run(

@@ -196,6 +196,11 @@ class MainActivity : AppCompatActivity() {
                     urlEditText.setSelection(cleanUrl.length)
                     log("> URL ditempel:\n$cleanUrl")
                     autoSelectPlatform(cleanUrl)
+                    val prefs = getSharedPreferences("brutal_prefs", Context.MODE_PRIVATE)
+                    if (DownloadUrlHistory.isDownloaded(prefs, cleanUrl)) {
+                        log("> [!] Info: Link ini sudah pernah diunduh sebelumnya.")
+                        Toast.makeText(this, "Link ini sudah pernah diunduh sebelumnya", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     Toast.makeText(this, "Teks bukan tautan URL!", Toast.LENGTH_SHORT).show()
                 }
@@ -288,7 +293,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun processDownload(isAudioOnly: Boolean) {
+    private fun processDownload(isAudioOnly: Boolean, forceRedownload: Boolean = false) {
         val rawInput = urlEditText.text.toString().trim()
         val rawUrl = extractCleanUrl(rawInput)
 
@@ -305,6 +310,22 @@ class MainActivity : AppCompatActivity() {
                 downloadAudioButton.isEnabled = false
                 requestPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
+            return
+        }
+
+        val prefs = getSharedPreferences("brutal_prefs", Context.MODE_PRIVATE)
+        if (!forceRedownload && DownloadUrlHistory.isDownloaded(prefs, rawUrl)) {
+            log("> [!] Link sama terdeteksi (pernah diunduh sebelumnya).")
+            AlertDialog.Builder(this)
+                .setTitle("Link Sudah Pernah Diunduh")
+                .setMessage("Link ini sama dengan yang sudah pernah diunduh sebelumnya:\n\n$rawUrl\n\nApakah Anda ingin mendownload lagi?")
+                .setPositiveButton("Download Lagi") { _, _ ->
+                    processDownload(isAudioOnly, forceRedownload = true)
+                }
+                .setNegativeButton("Batal") { _, _ ->
+                    log("> Unduhan dibatalkan: link sudah pernah diunduh.")
+                }
+                .show()
             return
         }
 
@@ -377,6 +398,7 @@ class MainActivity : AppCompatActivity() {
                 log(listOf(heading, "> Tersimpan ${saved.size}/${selected.size} file di Downloads/BrutalDownloader.", details, errors)
                     .filter { it.isNotBlank() }.joinToString("\n"))
                 if (saved.isNotEmpty()) {
+                    DownloadUrlHistory.recordDownloaded(prefs, rawUrl)
                     showImpactBanner(saved.last())
                 } else {
                     Toast.makeText(this@MainActivity, "Tersimpan ${saved.size}/${selected.size} file", Toast.LENGTH_LONG).show()

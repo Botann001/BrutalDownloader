@@ -5,11 +5,12 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import re
 import sys
 import threading
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 if "--smoke-test" in sys.argv:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -226,6 +227,74 @@ def clean_message(value: Any) -> str:
     return (text.splitlines()[0][:500] if text else "Operasi tidak dapat diselesaikan.")
 
 
+_MAX_DOWNLOAD_HISTORY = 200
+_TRACKING_QUERY_PARAMS = frozenset({
+    "si",
+    "igsh",
+    "igshid",
+    "fbclid",
+    "gclid",
+    "feature",
+    "pp",
+    "s",
+    "t",
+    "ref",
+    "ref_src",
+    "ref_url",
+    "mibextid",
+})
+
+
+def normalize_download_url(raw_url: str) -> str:
+    """Canonicalize URLs so equivalent share/tracking links match cleanly."""
+    trimmed = raw_url.strip()
+    if not trimmed:
+        return ""
+    try:
+        parsed = urlsplit(trimmed)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host in ("m.youtube.com", "music.youtube.com"):
+            host = "youtube.com"
+        elif host in ("twitter.com", "mobile.twitter.com", "m.twitter.com"):
+            host = "x.com"
+        elif host == "m.facebook.com":
+            host = "facebook.com"
+
+        if not scheme or not host:
+            return trimmed.split("#", 1)[0].rstrip("/")
+
+        port = parsed.port
+        port_suffix = ""
+        if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+            port_suffix = f":{port}"
+
+        path = re.sub(r"/{2,}", "/", parsed.path or "")
+        if len(path) > 1:
+            path = path.rstrip("/")
+
+        pairs = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+        ]
+
+        if host == "youtu.be" and len(path) > 1:
+            video_id = path.lstrip("/").split("/", 1)[0]
+            if video_id:
+                host = "youtube.com"
+                path = "/watch"
+                pairs = [(k, v) for k, v in pairs if k != "v"] + [("v", video_id)]
+
+        query = urlencode(sorted(pairs), doseq=True)
+        normalized = f"{scheme}://{host}{port_suffix}{path}"
+        return f"{normalized}?{query}" if query else normalized
+    except ValueError:
+        return trimmed.split("#", 1)[0].rstrip("/")
+
+
 class Worker(QObject):
     result = Signal(object)
     failed = Signal(str, bool)
@@ -344,6 +413,13 @@ class MainWindow(QMainWindow):
         self._shadows: list[QGraphicsDropShadowEffect] = []
         self._settings = QSettings("BrutalDownloader", "Desktop")
         self._dark_mode = bool(self._settings.value("dark_mode", False, type=bool))
+        raw_history = self._settings.value("downloaded_urls", [])
+        if isinstance(raw_history, str):
+            raw_history = [raw_history] if raw_history.strip() else []
+        self._downloaded_urls: list[str] = [
+            str(entry).strip() for entry in (raw_history or []) if str(entry).strip()
+        ][-_MAX_DOWNLOAD_HISTORY:]
+        self._confirmed_duplicate_url: str | None = None
         self._build_ui()
         self.apply_theme(self._dark_mode, persist=False)
         self._update_controls()
@@ -564,7 +640,11 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def paste_url(self) -> None:
-        self.url.setText(QApplication.clipboard().text().strip())
+        text = QApplication.clipboard().text().strip()
+        self.url.setText(text)
+        if text and self.is_url_downloaded(text):
+            self.append_log(f"Info: Link ini sudah pernah diunduh sebelumnya ({text}).")
+            self.detail.setText("Info: Link ini sudah pernah diunduh sebelumnya.")
 
     @Slot()
     def choose_folder(self) -> None:
@@ -604,11 +684,53 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Periksa input", clean_message(exc))
             return None
 
+    def is_url_downloaded(self, raw_url: str) -> bool:
+        normalized = normalize_download_url(raw_url)
+        return bool(normalized) and normalized in self._downloaded_urls
+
+    def record_downloaded_url(self, raw_url: str, persist: bool = True) -> None:
+        normalized = normalize_download_url(raw_url)
+        if not normalized:
+            return
+        updated = [entry for entry in self._downloaded_urls if entry != normalized]
+        updated.append(normalized)
+        self._downloaded_urls = updated[-_MAX_DOWNLOAD_HISTORY:]
+        if persist:
+            self._settings.setValue("downloaded_urls", self._downloaded_urls)
+
+    def ask_redownload(self, raw_url: str) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Link Sudah Pernah Diunduh")
+        box.setText(
+            f"Link ini sama dengan yang sudah pernah diunduh sebelumnya:\n\n{raw_url}\n\n"
+            "Apakah Anda ingin mendownload lagi?"
+        )
+        yes_btn = box.addButton("Download Lagi", QMessageBox.ButtonRole.AcceptRole)
+        no_btn = box.addButton("Batal", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no_btn)
+        box.exec()
+        return box.clickedButton() is yes_btn
+
+    def _confirm_duplicate_url(self, raw_url: str) -> bool:
+        if not self.is_url_downloaded(raw_url):
+            return True
+        normalized = normalize_download_url(raw_url)
+        if self._confirmed_duplicate_url == normalized:
+            return True
+        if self.ask_redownload(raw_url):
+            self._confirmed_duplicate_url = normalized
+            return True
+        self.append_log("Unduhan dibatalkan: link sudah pernah diunduh.")
+        self.detail.setText("Link sudah pernah diunduh. Unduhan dibatalkan.")
+        return False
+
     @Slot()
     def invalidate_inspection(self) -> None:
         self._items = []
         self._selected = []
         self._inspected = None
+        self._confirmed_duplicate_url = None
         self.selection.setText("Pengaturan berubah. Inspeksi URL untuk memperbarui media.")
         self._update_controls()
 
@@ -618,7 +740,11 @@ class MainWindow(QMainWindow):
             return
         values = self.validated_options()
         if values is not None:
+            if not self._confirm_duplicate_url(values["url"]):
+                return
+            confirmed = normalize_download_url(values["url"])
             self.invalidate_inspection()
+            self._confirmed_duplicate_url = confirmed
             self._inspected = values.copy()
             self.start_work("inspect", values, [])
 
@@ -642,6 +768,8 @@ class MainWindow(QMainWindow):
         if self._inspected is None or any(values[key] != self._inspected[key] for key in ("url", "platform", "quality", "audio_only")):
             self.invalidate_inspection()
             QMessageBox.information(self, "Inspeksi ulang", "Pengaturan media berubah. Inspeksi URL kembali sebelum mengunduh.")
+            return
+        if not self._confirm_duplicate_url(values["url"]):
             return
         self.start_work("download", values, self._selected)
 
@@ -734,6 +862,10 @@ class MainWindow(QMainWindow):
             for path in paths:
                 self.append_log(f"Tersimpan: {path}")
             self.append_log(self.detail.text())
+            if paths:
+                source_url = self._inspected["url"] if self._inspected else self.url.text().strip()
+                self.record_downloaded_url(source_url)
+                self._confirmed_duplicate_url = None
         self._update_controls()
 
     def _update_controls(self) -> None:
