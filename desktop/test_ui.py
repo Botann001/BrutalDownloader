@@ -193,6 +193,7 @@ class UiTests(unittest.TestCase):
     def test_download_workflow_keeps_console_and_finishes(self):
         engine = fake_engine()
         item = MediaItem("https://example.com/media", "Media", "video", "direct")
+        self.window.trim_mode.setChecked(False)
         self.window.url.setText("https://example.com/video")
         self.window._inspected = self.window.options()
         self.window._items = [item]
@@ -284,6 +285,7 @@ class UiTests(unittest.TestCase):
 
         engine.inspect_media = inspect
         engine.download_media = download
+        self.window.trim_mode.setChecked(False)
         self.window.url.setText("https://youtu.be/abc123?si=first")
         with patch.dict(sys.modules, {"engine": engine}), patch.object(MediaSelectionDialog, "exec", return_value=QDialog.DialogCode.Accepted):
             self.window.inspect_url()
@@ -306,6 +308,47 @@ class UiTests(unittest.TestCase):
             self.wait_until(lambda: self.window._thread is None)
         mocked_yes.assert_called_once()
         self.assertEqual(calls, 2)
+
+    def test_trim_workflow_stages_opens_dialog_and_trims(self):
+        self.assertTrue(self.window.trim_mode.isChecked())
+        engine = fake_engine()
+        item = MediaItem("https://example.com/media", "Clip", "video", "direct")
+        final_dest = Path(self._temp_dir.name) / "dest"
+        self.window.destination.setText(str(final_dest))
+        self.window.url.setText("https://example.com/video")
+        self.window._inspected = self.window.options()
+        self.window._items = [item]
+        self.window._selected = [item]
+
+        def download(options, selected, cancel, progress, log):
+            staged = options.destination / "clip.mp4"
+            options.destination.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(b"video")
+            return [staged]
+
+        trim_calls = []
+
+        def trim_video(input_path, output_dir, start_ms, end_ms, cancel, progress, log, title=None):
+            trim_calls.append((Path(input_path), Path(output_dir), start_ms, end_ms, title))
+            output_dir.mkdir(parents=True, exist_ok=True)
+            out = output_dir / "clip_trim.mp4"
+            out.write_bytes(b"trimmed")
+            return out
+
+        engine.download_media = download
+        engine.trim_video = trim_video
+
+        with patch.dict(sys.modules, {"engine": engine}), \
+             patch.object(self.window, "open_trim_dialog", return_value=("trim", 1000, 4000, 10000)) as mocked_trim_dlg:
+            self.window.download_selected()
+            self.wait_until(lambda: self.window._thread is None and self.window.status.text() == "SELESAI")
+
+        mocked_trim_dlg.assert_called_once()
+        self.assertEqual(len(trim_calls), 1)
+        self.assertEqual(trim_calls[0][1], final_dest)
+        self.assertEqual((trim_calls[0][2], trim_calls[0][3]), (1000, 4000))
+        self.assertEqual(self.window.status.text(), "SELESAI")
+        self.assertIn("clip_trim.mp4", self.window.console.toPlainText())
 
     def test_cli_smoke_is_offline_and_exits_within_two_seconds(self):
         result = subprocess.run(

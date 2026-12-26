@@ -782,6 +782,39 @@ class EngineTests(unittest.TestCase):
         items_360 = self.inspect(self.options(tweet_url, quality='360'))
         self.assertEqual(items_360[0].url, 'https://video.twimg.com/amplify_video/99/vid/avc1/360x270/lo.mp4?tag=29')
 
+    def test_normalize_trim_range_and_ffmpeg_trim_video(self):
+        self.assertEqual(engine.normalize_trim_range(10_000, 1_000, 6_000), (1_000, 6_000))
+        self.assertEqual(engine.normalize_trim_range(10_000, 9_800, 11_000), (9_500, 10_000))
+
+        src = self.destination / 'source.mp4'
+        src.write_bytes(MP4)
+        out_dir = self.destination / 'out'
+        seen_cmds = []
+
+        class FakeProc:
+            def __init__(self, cmd):
+                self.cmd = cmd
+                self.returncode = 0
+
+            def poll(self):
+                Path(self.cmd[-1]).write_bytes(MP4)
+                return 0
+
+            def communicate(self):
+                return ('', '')
+
+        def fake_popen(cmd, **kwargs):
+            seen_cmds.append(cmd)
+            return FakeProc(cmd)
+
+        with patch('engine._find_ffmpeg', return_value='ffmpeg.exe'), patch('engine.subprocess.Popen', side_effect=fake_popen):
+            result = engine.trim_video(src, out_dir, 1_500, 4_500, self.cancel, self.progress, self.log)
+
+        self.assertTrue(result.is_file())
+        self.assertEqual(result.parent, out_dir)
+        self.assertIn('1.500', seen_cmds[0])
+        self.assertIn('3.000', seen_cmds[0])
+
 
 REAL_SEND = requests.Session.send
 REAL_YDL = yt_dlp.YoutubeDL

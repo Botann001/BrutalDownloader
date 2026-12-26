@@ -7,6 +7,7 @@ import importlib.util
 import os
 import re
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -50,10 +51,18 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
+
+try:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+    from PySide6.QtMultimediaWidgets import QVideoWidget
+    HAS_MULTIMEDIA = True
+except ImportError:
+    HAS_MULTIMEDIA = False
 
 
 STYLE = """
@@ -123,6 +132,8 @@ QProgressBar {
     min-height: 22px; text-align: center; font-weight: bold;
 }
 QProgressBar::chunk { background: #C6FF3D; }
+QSlider::groove:horizontal { background: #E5E0D5; height: 8px; border: 2px solid #111111; }
+QSlider::handle:horizontal { background: #5B3DF5; border: 2px solid #111111; width: 16px; margin: -6px 0; }
 QSplitter::handle { background: #111111; height: 2px; }
 QScrollArea { border: none; background: transparent; }
 QToolTip { background: #C6FF3D; color: #111111; border: 2px solid #111111; }
@@ -196,6 +207,8 @@ QProgressBar {
     min-height: 22px; text-align: center; font-weight: bold;
 }
 QProgressBar::chunk { background: #6B4EFF; }
+QSlider::groove:horizontal { background: #242430; height: 8px; border: 2px solid #E8E3D9; }
+QSlider::handle:horizontal { background: #C6FF3D; border: 2px solid #111111; width: 16px; margin: -6px 0; }
 QSplitter::handle { background: #E8E3D9; height: 2px; }
 QScrollArea { border: none; background: transparent; }
 QToolTip { background: #C6FF3D; color: #111111; border: 2px solid #111111; }
@@ -315,15 +328,27 @@ class Worker(QObject):
         try:
             # Importing extractors and all network/filesystem work stays off the UI thread.
             engine = importlib.import_module("engine")
-            options = engine.DownloadOptions(**self.values)
             if self.cancel.is_set():
                 raise engine.DownloadCancelled("Operasi dibatalkan.")
-            if self.operation == "inspect":
-                result = engine.inspect_media(options, self.cancel, self.log.emit)
+            if self.operation == "trim":
+                result = [engine.trim_video(
+                    self.values["input_path"],
+                    self.values["output_dir"],
+                    self.values["start_ms"],
+                    self.values["end_ms"],
+                    self.cancel,
+                    self.progress.emit,
+                    self.log.emit,
+                    self.values.get("title"),
+                )]
             else:
-                result = engine.download_media(
-                    options, self.items, self.cancel, self.progress.emit, self.log.emit,
-                )
+                options = engine.DownloadOptions(**self.values)
+                if self.operation == "inspect":
+                    result = engine.inspect_media(options, self.cancel, self.log.emit)
+                else:
+                    result = engine.download_media(
+                        options, self.items, self.cancel, self.progress.emit, self.log.emit,
+                    )
             if self.cancel.is_set():
                 raise engine.DownloadCancelled("Operasi dibatalkan.")
             self.result.emit(result)
@@ -393,6 +418,266 @@ class MediaSelectionDialog(QDialog):
         self.ok.setEnabled(count > 0)
 
 
+def format_trim_timestamp(ms: int) -> str:
+    safe_ms = max(0, int(ms))
+    total_sec = safe_ms // 1000
+    tenths = (safe_ms % 1000) // 100
+    hours = total_sec // 3600
+    minutes = (total_sec % 3600) // 60
+    seconds = total_sec % 60
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{seconds:02d}.{tenths}"
+    return f"{minutes:02d}:{seconds:02d}.{tenths}"
+
+
+class VideoTrimDialog(QDialog):
+    def __init__(self, video_path: Path, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setWindowTitle("Preview & Potong Video")
+        self.resize(760, 650)
+        self.video_path = Path(video_path)
+        self.choice = "cancel"
+        self.duration_ms = 0
+        self.start_ms = 0
+        self.end_ms = 0
+        self._preview_selection_only = False
+        self._player = None
+        self._audio_output = None
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        badge = label("PREVIEW & POTONG VIDEO", "badge")
+        badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        top.addWidget(badge)
+        top.addStretch()
+        self.playhead_label = label("00:00.0 / 00:00.0", "muted")
+        top.addWidget(self.playhead_label)
+        layout.addLayout(top)
+
+        if HAS_MULTIMEDIA:
+            video_frame = QFrame()
+            video_frame.setStyleSheet("background: #000000; border: 3px solid #111111;")
+            vf_layout = QVBoxLayout(video_frame)
+            vf_layout.setContentsMargins(0, 0, 0, 0)
+            self.video_widget = QVideoWidget()
+            self.video_widget.setMinimumSize(640, 320)
+            vf_layout.addWidget(self.video_widget)
+            layout.addWidget(video_frame, 1)
+        else:
+            layout.addWidget(label("Preview video tidak tersedia (QtMultimedia belum terpasang).", "muted", True))
+
+        self.scrub_slider = QSlider(Qt.Orientation.Horizontal)
+        self.scrub_slider.setRange(0, 0)
+        layout.addWidget(self.scrub_slider)
+
+        play_row = QHBoxLayout()
+        self.play_button = QPushButton("▶ Putar / Jeda")
+        self.preview_clip_button = QPushButton("▶ Putar Pilihan")
+        self.preview_clip_button.setObjectName("pop")
+        play_row.addWidget(self.play_button)
+        play_row.addWidget(self.preview_clip_button)
+        play_row.addStretch()
+        layout.addLayout(play_row)
+
+        range_card = QFrame()
+        range_card.setObjectName("card")
+        rc = QVBoxLayout(range_card)
+        rc.setContentsMargins(12, 10, 12, 10)
+        rc.setSpacing(8)
+
+        start_row = QHBoxLayout()
+        self.start_label = label("MULAI: 00:00.0", "section")
+        self.start_minus = QPushButton("-1s")
+        self.start_plus = QPushButton("+1s")
+        self.set_start_here = QPushButton("Set Mulai dari Posisi")
+        start_row.addWidget(self.start_label)
+        start_row.addStretch()
+        start_row.addWidget(self.start_minus)
+        start_row.addWidget(self.start_plus)
+        start_row.addWidget(self.set_start_here)
+        rc.addLayout(start_row)
+
+        self.start_slider = QSlider(Qt.Orientation.Horizontal)
+        self.start_slider.setRange(0, 0)
+        rc.addWidget(self.start_slider)
+
+        end_row = QHBoxLayout()
+        self.end_label = label("AKHIR: 00:00.0", "section")
+        self.end_minus = QPushButton("-1s")
+        self.end_plus = QPushButton("+1s")
+        self.set_end_here = QPushButton("Set Akhir dari Posisi")
+        end_row.addWidget(self.end_label)
+        end_row.addStretch()
+        end_row.addWidget(self.end_minus)
+        end_row.addWidget(self.end_plus)
+        end_row.addWidget(self.set_end_here)
+        rc.addLayout(end_row)
+
+        self.end_slider = QSlider(Qt.Orientation.Horizontal)
+        self.end_slider.setRange(0, 0)
+        rc.addWidget(self.end_slider)
+
+        self.clip_duration_label = label("DURASI POTONGAN: 00:00.0", "accentNote")
+        rc.addWidget(self.clip_duration_label)
+        layout.addWidget(range_card)
+
+        actions = QHBoxLayout()
+        self.save_trim_btn = QPushButton("Potong && Simpan")
+        self.save_trim_btn.setObjectName("primary")
+        self.save_full_btn = QPushButton("Simpan Utuh")
+        self.save_full_btn.setObjectName("pop")
+        self.cancel_btn = QPushButton("Batal")
+        actions.addWidget(self.save_trim_btn, 1)
+        actions.addWidget(self.save_full_btn)
+        actions.addWidget(self.cancel_btn)
+        layout.addLayout(actions)
+
+        self.save_trim_btn.clicked.connect(self._accept_trim)
+        self.save_full_btn.clicked.connect(self._accept_full)
+        self.cancel_btn.clicked.connect(self.reject)
+
+        self.play_button.clicked.connect(self._toggle_play)
+        self.preview_clip_button.clicked.connect(self._play_selected_clip)
+        self.scrub_slider.sliderMoved.connect(self._seek_to)
+        self.start_slider.valueChanged.connect(self._on_start_changed)
+        self.end_slider.valueChanged.connect(self._on_end_changed)
+        self.start_minus.clicked.connect(lambda: self._nudge(-1000, 0))
+        self.start_plus.clicked.connect(lambda: self._nudge(1000, 0))
+        self.end_minus.clicked.connect(lambda: self._nudge(0, -1000))
+        self.end_plus.clicked.connect(lambda: self._nudge(0, 1000))
+        self.set_start_here.clicked.connect(lambda: self._set_from_playhead(True))
+        self.set_end_here.clicked.connect(lambda: self._set_from_playhead(False))
+
+        if HAS_MULTIMEDIA:
+            self._player = QMediaPlayer(self)
+            self._audio_output = QAudioOutput(self)
+            self._player.setAudioOutput(self._audio_output)
+            self._player.setVideoOutput(self.video_widget)
+            self._player.setLoops(QMediaPlayer.Loops.Infinite)
+            self._player.durationChanged.connect(self._on_duration_changed)
+            self._player.positionChanged.connect(self._on_position_changed)
+            self._player.setSource(QUrl.fromLocalFile(str(self.video_path)))
+            self._player.play()
+
+    def _on_duration_changed(self, duration: int) -> None:
+        if duration <= 0:
+            return
+        self.duration_ms = duration
+        self.start_ms = 0
+        self.end_ms = duration
+        for slider in (self.scrub_slider, self.start_slider, self.end_slider):
+            slider.blockSignals(True)
+            slider.setRange(0, duration)
+            slider.blockSignals(False)
+        self.end_slider.blockSignals(True)
+        self.end_slider.setValue(duration)
+        self.end_slider.blockSignals(False)
+        self._sync_labels()
+
+    def _on_position_changed(self, pos: int) -> None:
+        self.playhead_label.setText(f"{format_trim_timestamp(pos)} / {format_trim_timestamp(self.duration_ms)}")
+        if not self.scrub_slider.isSliderDown():
+            self.scrub_slider.blockSignals(True)
+            self.scrub_slider.setValue(pos)
+            self.scrub_slider.blockSignals(False)
+        if self._preview_selection_only and self._player is not None and pos >= self.end_ms:
+            self._player.setPosition(self.start_ms)
+
+    def _sync_labels(self) -> None:
+        self.start_label.setText(f"MULAI: {format_trim_timestamp(self.start_ms)}")
+        self.end_label.setText(f"AKHIR: {format_trim_timestamp(self.end_ms)}")
+        clip = max(0, self.end_ms - self.start_ms)
+        self.clip_duration_label.setText(f"DURASI POTONGAN: {format_trim_timestamp(clip)}")
+        self.playhead_label.setText(f"{format_trim_timestamp(self.scrub_slider.value())} / {format_trim_timestamp(self.duration_ms)}")
+
+    def _apply_range(self, start: int, end: int, seek_target: int | None = None) -> None:
+        if self.duration_ms <= 0:
+            return
+        min_span = min(500, self.duration_ms)
+        start = max(0, min(start, self.duration_ms - min_span))
+        end = max(min_span, min(end, self.duration_ms))
+        if end - start < min_span:
+            end = min(self.duration_ms, start + min_span)
+            start = max(0, end - min_span)
+        self.start_ms = start
+        self.end_ms = end
+        self.start_slider.blockSignals(True)
+        self.start_slider.setValue(start)
+        self.start_slider.blockSignals(False)
+        self.end_slider.blockSignals(True)
+        self.end_slider.setValue(end)
+        self.end_slider.blockSignals(False)
+        self._sync_labels()
+        if seek_target is not None and self._player is not None:
+            self._player.setPosition(seek_target)
+
+    def _on_start_changed(self, value: int) -> None:
+        self._preview_selection_only = False
+        end = max(self.end_ms, min(self.duration_ms, value + min(500, self.duration_ms)))
+        self._apply_range(value, end, value)
+
+    def _on_end_changed(self, value: int) -> None:
+        self._preview_selection_only = False
+        start = min(self.start_ms, max(0, value - min(500, self.duration_ms)))
+        self._apply_range(start, value, value)
+
+    def _nudge(self, d_start: int, d_end: int) -> None:
+        self._preview_selection_only = False
+        target = self.start_ms + d_start if d_start else self.end_ms + d_end
+        self._apply_range(self.start_ms + d_start, self.end_ms + d_end, target)
+
+    def _set_from_playhead(self, is_start: bool) -> None:
+        pos = self._player.position() if self._player is not None else self.scrub_slider.value()
+        if is_start:
+            self._on_start_changed(pos)
+        else:
+            self._on_end_changed(pos)
+
+    def _seek_to(self, pos: int) -> None:
+        if self._player is not None:
+            self._player.setPosition(pos)
+
+    def _toggle_play(self) -> None:
+        self._preview_selection_only = False
+        if self._player is None:
+            return
+        if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self._player.pause()
+        else:
+            self._player.play()
+
+    def _play_selected_clip(self) -> None:
+        if self._player is None:
+            return
+        self._preview_selection_only = True
+        self._player.setPosition(self.start_ms)
+        self._player.play()
+
+    def _release_player(self) -> None:
+        if self._player is not None:
+            self._player.stop()
+            self._player.setSource(QUrl())
+            self._player.deleteLater()
+            self._player = None
+        if self._audio_output is not None:
+            self._audio_output.deleteLater()
+            self._audio_output = None
+
+    def _accept_trim(self) -> None:
+        self.choice = "trim"
+        self.accept()
+
+    def _accept_full(self) -> None:
+        self.choice = "full"
+        self.accept()
+
+    def done(self, result: int) -> None:
+        self._release_player()
+        super().done(result)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -420,6 +705,12 @@ class MainWindow(QMainWindow):
             str(entry).strip() for entry in (raw_history or []) if str(entry).strip()
         ][-_MAX_DOWNLOAD_HISTORY:]
         self._confirmed_duplicate_url: str | None = None
+        self._trim_staging_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._trim_final_destination: Path | None = None
+        self._trim_source_url: str = ""
+        self._trim_queue: list[Path] = []
+        self._trim_saved_paths: list[Path] = []
+        self._trim_cancelled_count = 0
         self._build_ui()
         self.apply_theme(self._dark_mode, persist=False)
         self._update_controls()
@@ -541,6 +832,10 @@ class MainWindow(QMainWindow):
         options_card_layout.addLayout(settings)
         self.audio = QCheckBox("Audio saja — audio asli, bukan MP3")
         options_card_layout.addWidget(self.audio)
+        self.trim_mode = QCheckBox("Preview && potong video sebelum simpan (butuh FFmpeg)")
+        self.trim_mode.setChecked(True)
+        self.audio.toggled.connect(lambda checked: self.trim_mode.setEnabled(not checked))
+        options_card_layout.addWidget(self.trim_mode)
         options_card_layout.addWidget(label("YouTube: otomatis menggabungkan MP4 HD + M4A bila FFmpeg tersedia di sistem.", "muted", True))
         layout.addWidget(options_card)
 
@@ -771,7 +1066,92 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm_duplicate_url(values["url"]):
             return
+        if self.trim_mode.isChecked() and not values["audio_only"] and any(getattr(item, "kind", "") == "video" for item in self._selected):
+            self._cleanup_trim_staging()
+            self._trim_final_destination = values["destination"]
+            self._trim_source_url = values["url"]
+            self._trim_queue = []
+            self._trim_saved_paths = []
+            self._trim_cancelled_count = 0
+            self._trim_staging_dir = tempfile.TemporaryDirectory(prefix="brutal-trim-")
+            staged_values = dict(values)
+            staged_values["destination"] = Path(self._trim_staging_dir.name)
+            self.start_work("stage_trim", staged_values, self._selected)
+            return
         self.start_work("download", values, self._selected)
+
+    def _cleanup_trim_staging(self) -> None:
+        if self._trim_staging_dir is not None:
+            try:
+                self._trim_staging_dir.cleanup()
+            except OSError:
+                pass
+            self._trim_staging_dir = None
+
+    def open_trim_dialog(self, video_path: Path) -> tuple[str, int, int, int]:
+        dialog = VideoTrimDialog(video_path, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return dialog.choice, dialog.start_ms, dialog.end_ms, dialog.duration_ms
+        return "cancel", 0, 0, 0
+
+    def _finish_trim_batch(self) -> None:
+        saved = list(self._trim_saved_paths)
+        cancelled = self._trim_cancelled_count
+        source_url = self._trim_source_url or self.url.text().strip()
+        self._trim_queue = []
+        self._trim_saved_paths = []
+        self._trim_cancelled_count = 0
+        self._trim_final_destination = None
+        self._cleanup_trim_staging()
+        self.progress.setValue(100 if saved else 0)
+        if saved:
+            self.status.setText("SELESAI")
+            self.detail.setText(f"{len(saved)} file tersimpan.")
+            for path in saved:
+                self.append_log(f"Tersimpan: {path}")
+            self.append_log(self.detail.text())
+            self.record_downloaded_url(source_url)
+            self._confirmed_duplicate_url = None
+        elif cancelled > 0:
+            self.status.setText("DIBATALKAN")
+            self.detail.setText("Penyimpanan video dibatalkan pada pratinjau potong.")
+            self.append_log(self.detail.text())
+        else:
+            self.status.setText("TANPA FILE")
+            self.detail.setText("Backend tidak mengembalikan file tersimpan.")
+        self._update_controls()
+
+    def _process_next_trim(self) -> None:
+        engine = importlib.import_module("engine")
+        final_dest = self._trim_final_destination or self.validated_options()["destination"]
+        while self._trim_queue and not self._closing:
+            video_path = self._trim_queue.pop(0)
+            choice, start_ms, end_ms, duration_ms = self.open_trim_dialog(video_path)
+            if choice == "cancel":
+                self._trim_cancelled_count += 1
+                self.append_log(f"Dibatalkan: {video_path.name}")
+                continue
+            full_clip = choice == "full" or (duration_ms > 0 and start_ms <= 50 and end_ms >= duration_ms - 50)
+            if full_clip:
+                published = engine.publish_staged_file(
+                    video_path, final_dest, video_path.stem, video_path.suffix.lstrip("."), self._cancel
+                )
+                self._trim_saved_paths.append(published)
+                continue
+            self.start_work(
+                "trim",
+                {
+                    "input_path": video_path,
+                    "output_dir": final_dest,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "title": f"{video_path.stem}_trim",
+                    "destination": final_dest,
+                },
+                [],
+            )
+            return
+        self._finish_trim_batch()
 
     def start_work(self, operation: str, values: dict[str, Any], items: list[Any]) -> None:
         self._operation = operation
@@ -839,6 +1219,9 @@ class MainWindow(QMainWindow):
             self.detail.setText(message)
             self.progress.setValue(0)
             self.append_log(message)
+            if self._operation in ("stage_trim", "trim"):
+                self._cleanup_trim_staging()
+                self._trim_queue = []
             if not cancelled:
                 QMessageBox.warning(self, "Operasi gagal", message)
             return
@@ -854,6 +1237,25 @@ class MainWindow(QMainWindow):
             else:
                 self.selection.setText("Tidak ada media yang dapat diunduh dari URL ini.")
                 QMessageBox.information(self, "Media tidak ditemukan", self.selection.text())
+        elif self._operation == "stage_trim":
+            staged_paths = list(self._result or [])
+            engine = importlib.import_module("engine")
+            final_dest = self._trim_final_destination or Path(self.destination.text().strip())
+            video_exts = {".mp4", ".webm", ".mkv", ".avi", ".mov", ".ogv"}
+            for path in staged_paths:
+                if Path(path).suffix.lower() in video_exts:
+                    self._trim_queue.append(Path(path))
+                else:
+                    published = engine.publish_staged_file(
+                        Path(path), final_dest, Path(path).stem, Path(path).suffix.lstrip("."), self._cancel
+                    )
+                    self._trim_saved_paths.append(published)
+            self._process_next_trim()
+            return
+        elif self._operation == "trim":
+            self._trim_saved_paths.extend(list(self._result or []))
+            self._process_next_trim()
+            return
         else:
             paths = list(self._result or [])
             self.progress.setValue(100 if paths else 0)
@@ -873,6 +1275,7 @@ class MainWindow(QMainWindow):
         for widget in (self.url, self.paste, self.clear, self.platform, self.quality,
                        self.audio, self.destination, self.browse, self.inspect):
             widget.setEnabled(not busy and not self._closing)
+        self.trim_mode.setEnabled(not busy and not self.audio.isChecked() and not self._closing)
         self.choose.setEnabled(not busy and bool(self._items) and not self._closing)
         self.download.setEnabled(not busy and bool(self._selected) and not self._closing)
         self.cancel_button.setEnabled(busy and not self._cancel.is_set())
@@ -929,6 +1332,7 @@ class MainWindow(QMainWindow):
             self.cancel_work()
             self.detail.setText("Menutup setelah worker berhenti. Pembatalan sedang diproses…")
             return
+        self._cleanup_trim_staging()
         event.accept()
 
 

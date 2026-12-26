@@ -2,18 +2,31 @@ package com.example.downloader
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Mp4Muxer
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.ui.PlayerView
+import com.google.android.material.slider.RangeSlider
 import org.schabi.newpipe.extractor.MediaFormat as NewPipeMediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -27,6 +40,8 @@ import android.text.TextWatcher
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
 import android.view.animation.OvershootInterpolator
 import android.webkit.*
 import android.widget.*
@@ -58,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var clearButton: View
     private lateinit var downloadButton: View
     private lateinit var downloadAudioButton: View
+    private lateinit var trimModeCheck: CheckBox
     private lateinit var progressBar: ProgressBar
     private lateinit var percentTextView: TextView
     private lateinit var statusTextView: TextView
@@ -128,6 +144,7 @@ class MainActivity : AppCompatActivity() {
         clearButton = findViewById(R.id.clearButton)
         downloadButton = findViewById(R.id.downloadButton)
         downloadAudioButton = findViewById(R.id.downloadAudioButton)
+        trimModeCheck = findViewById(R.id.trimModeCheck)
         progressBar = findViewById(R.id.progressBar)
         percentTextView = findViewById(R.id.percentTextView)
         statusTextView = findViewById(R.id.statusTextView)
@@ -374,13 +391,24 @@ class MainActivity : AppCompatActivity() {
                 }
                 val saved = mutableListOf<SavedMedia>()
                 val failures = mutableListOf<String>()
+                var userCancelledTrim = 0
+                val trimEnabled = !isAudioOnly && trimModeCheck.isChecked
                 selected.forEachIndexed { index, media ->
                     log("> [2/3] Item ${index + 1}/${selected.size}\n> ${media.qualityDescription}\n> [3/3] Mengunduh dan memvalidasi format asli...")
                     try {
-                        saved.add(withContext(Dispatchers.IO) {
-                            if (media.downloadUrl.isBlank()) throw IOException("Tautan media tidak tersedia.")
-                            downloadStream(media, isAudioOnly, index + 1, selected.size)
-                        })
+                        val result = if (trimEnabled) {
+                            downloadStageAndTrim(media, index + 1, selected.size)
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                if (media.downloadUrl.isBlank()) throw IOException("Tautan media tidak tersedia.")
+                                downloadStream(media, isAudioOnly, index + 1, selected.size)
+                            }
+                        }
+                        if (result != null) {
+                            saved.add(result)
+                        } else {
+                            userCancelledTrim++
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -389,18 +417,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 percentTextView.text = "${saved.size}/${selected.size} FILE"
                 val heading = when {
-                    failures.isEmpty() -> "> SUCCESS!"
+                    failures.isEmpty() && saved.isNotEmpty() -> "> SUCCESS!"
+                    failures.isEmpty() && userCancelledTrim > 0 -> "> DIBATALKAN"
                     saved.isEmpty() -> "> [!] DOWNLOAD GAGAL"
                     else -> "> [!] SELESAI SEBAGIAN"
                 }
                 val details = saved.joinToString("\n") { "> ${it.format.uppercase()}: ${it.details}\n  ${it.location}" }
                 val errors = failures.joinToString("\n") { "> [!] $it" }
-                log(listOf(heading, "> Tersimpan ${saved.size}/${selected.size} file di Downloads/BrutalDownloader.", details, errors)
+                val cancelNote = if (userCancelledTrim > 0) "> $userCancelledTrim item dibatalkan saat pratinjau potong." else ""
+                log(listOf(heading, "> Tersimpan ${saved.size}/${selected.size} file di Downloads/BrutalDownloader.", details, cancelNote, errors)
                     .filter { it.isNotBlank() }.joinToString("\n"))
                 if (saved.isNotEmpty()) {
                     DownloadUrlHistory.recordDownloaded(prefs, rawUrl)
                     showImpactBanner(saved.last())
-                } else {
+                } else if (userCancelledTrim == 0 || failures.isNotEmpty()) {
                     Toast.makeText(this@MainActivity, "Tersimpan ${saved.size}/${selected.size} file", Toast.LENGTH_LONG).show()
                 }
             } catch (e: CancellationException) {
@@ -1183,28 +1213,385 @@ class MainActivity : AppCompatActivity() {
 
             currentCoroutineContext().ensureActive()
             val mp4Format = DownloadFormat("mp4", "video/mp4")
-            DownloadStorage(this@MainActivity).create("${media.fileStem}.mp4", mp4Format.mimeType).use { pending ->
-                pending.outputStream.use { output ->
-                    muxedTemp.inputStream().use { input ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val count = input.read(buffer)
-                            if (count == -1) break
-                            output.write(buffer, 0, count)
-                        }
-                    }
-                }
-                withContext(Dispatchers.Main) { percentTextView.text = "VALIDATING..." }
-                val actualQuality = validateMedia(pending.uri, mp4Format, audioOnly = false)
-                currentCoroutineContext().ensureActive()
-                val location = pending.publish()
-                return SavedMedia(location, mp4Format.extension, actualQuality, pending.uri)
-            }
+            return publishTempFile(muxedTemp, media.fileStem, mp4Format, audioOnly = false)
         } finally {
             videoTemp.delete()
             audioTemp.delete()
             muxedTemp.delete()
+        }
+    }
+
+    private suspend fun publishTempFile(
+        sourceFile: File,
+        fileStem: String,
+        format: DownloadFormat,
+        audioOnly: Boolean
+    ): SavedMedia {
+        DownloadStorage(this@MainActivity).create("$fileStem.${format.extension}", format.mimeType).use { pending ->
+            pending.outputStream.use { output ->
+                sourceFile.inputStream().use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count == -1) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) { percentTextView.text = "VALIDATING..." }
+            val actualQuality = if (format.mimeType.startsWith("image/")) {
+                ImageMediaValidator.validate(this@MainActivity, pending.uri, format)
+            } else {
+                validateMedia(pending.uri, format, audioOnly)
+            }
+            currentCoroutineContext().ensureActive()
+            val location = pending.publish()
+            return SavedMedia(location, format.extension, actualQuality, pending.uri)
+        }
+    }
+
+    private sealed interface TrimDecision {
+        data class Trim(val range: TrimRange) : TrimDecision
+        data object SaveFull : TrimDecision
+        data object Cancel : TrimDecision
+    }
+
+    private suspend fun downloadStageAndTrim(
+        media: MediaResult,
+        itemPosition: Int,
+        itemCount: Int
+    ): SavedMedia? {
+        if (media.downloadUrl.isBlank()) throw IOException("Tautan media tidak tersedia.")
+        val tempId = java.util.UUID.randomUUID().toString()
+        val stagedFile = File(cacheDir, "stage_$tempId.tmp")
+        val videoTemp = File(cacheDir, "mux_v_$tempId.mp4")
+        val audioTemp = File(cacheDir, "mux_a_$tempId.m4a")
+        val trimmedFile = File(cacheDir, "trim_$tempId.mp4")
+        try {
+            val format = withContext(Dispatchers.IO) {
+                if (!media.audioDownloadUrl.isNullOrBlank()) {
+                    downloadToTempFile(
+                        url = media.downloadUrl,
+                        dest = videoTemp,
+                        audioOnly = false,
+                        stageLabel = "VIDEO",
+                        progressStart = 0,
+                        progressSpan = 65,
+                        media = media,
+                        itemPosition = itemPosition,
+                        itemCount = itemCount
+                    )
+                    downloadToTempFile(
+                        url = media.audioDownloadUrl,
+                        dest = audioTemp,
+                        audioOnly = true,
+                        stageLabel = "AUDIO",
+                        progressStart = 65,
+                        progressSpan = 25,
+                        media = media,
+                        itemPosition = itemPosition,
+                        itemCount = itemCount
+                    )
+                    withContext(Dispatchers.Main) {
+                        progressBar.isIndeterminate = true
+                        percentTextView.text = "MENYIAPKAN PREVIEW..."
+                        statusTextView.text = "> ITEM $itemPosition/$itemCount: Menggabungkan video & audio untuk pratinjau..."
+                    }
+                    muxMp4Tracks(videoTemp, audioTemp, stagedFile)
+                    DownloadFormat("mp4", "video/mp4")
+                } else {
+                    val detected = downloadToTempFile(
+                        url = media.downloadUrl,
+                        dest = stagedFile,
+                        audioOnly = false,
+                        stageLabel = "VIDEO",
+                        progressStart = 0,
+                        progressSpan = 100,
+                        media = media,
+                        itemPosition = itemPosition,
+                        itemCount = itemCount
+                    )
+                    if (media.kind == InstagramMediaKind.PHOTO && !detected.mimeType.startsWith("image/")) {
+                        throw IOException("Item ditandai sebagai foto tetapi sumber tidak mengirim gambar yang didukung.")
+                    }
+                    if (media.kind == InstagramMediaKind.VIDEO && !detected.mimeType.startsWith("video/")) {
+                        throw IOException("Item ditandai sebagai video tetapi sumber tidak mengirim video yang didukung.")
+                    }
+                    detected
+                }
+            }
+
+            if (!format.mimeType.startsWith("video/")) {
+                return withContext(Dispatchers.IO) {
+                    publishTempFile(stagedFile, media.fileStem, format, audioOnly = false)
+                }
+            }
+
+            progressBar.visibility = View.GONE
+            percentTextView.text = "PREVIEW"
+            val decision = showVideoTrimDialog(stagedFile)
+            progressBar.visibility = View.VISIBLE
+
+            return when (decision) {
+                is TrimDecision.Cancel -> null
+                is TrimDecision.SaveFull -> withContext(Dispatchers.IO) {
+                    publishTempFile(stagedFile, media.fileStem, format, audioOnly = false)
+                }
+                is TrimDecision.Trim -> {
+                    val durationMs = readVideoDurationMs(stagedFile)
+                    if (durationMs > 0L && VideoTrimHelper.isFullClip(durationMs, decision.range)) {
+                        withContext(Dispatchers.IO) {
+                            publishTempFile(stagedFile, media.fileStem, format, audioOnly = false)
+                        }
+                    } else {
+                        log("> Memotong video: ${VideoTrimHelper.formatTimestamp(decision.range.startMs)} – ${VideoTrimHelper.formatTimestamp(decision.range.endMs)}")
+                        trimVideoWithTransformer(stagedFile, trimmedFile, decision.range)
+                        withContext(Dispatchers.IO) {
+                            val mp4Format = DownloadFormat("mp4", "video/mp4")
+                            publishTempFile(trimmedFile, "${media.fileStem}_trim", mp4Format, audioOnly = false)
+                        }
+                    }
+                }
+            }
+        } finally {
+            stagedFile.delete()
+            videoTemp.delete()
+            audioTemp.delete()
+            trimmedFile.delete()
+        }
+    }
+
+    private fun readVideoDurationMs(file: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun showVideoTrimDialog(videoFile: File): TrimDecision {
+        val initialDurationMs = readVideoDurationMs(videoFile).coerceAtLeast(1000L)
+        return suspendCancellableCoroutine { continuation ->
+            val dialog = Dialog(this)
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            val view = layoutInflater.inflate(R.layout.dialog_video_trim, null)
+            dialog.setContentView(view)
+            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            dialog.setCancelable(true)
+
+            val playerView = view.findViewById<PlayerView>(R.id.trimPlayerView)
+            val playheadBadge = view.findViewById<TextView>(R.id.trimPlayheadBadge)
+            val totalDurationText = view.findViewById<TextView>(R.id.trimTotalDurationText)
+            val playPauseButton = view.findViewById<TextView>(R.id.trimPlayPauseButton)
+            val previewSelectionButton = view.findViewById<TextView>(R.id.trimPreviewSelectionButton)
+            val startLabel = view.findViewById<TextView>(R.id.trimStartLabel)
+            val endLabel = view.findViewById<TextView>(R.id.trimEndLabel)
+            val clipLengthLabel = view.findViewById<TextView>(R.id.trimClipLengthLabel)
+            val rangeSlider = view.findViewById<RangeSlider>(R.id.trimRangeSlider)
+            val startMinusBtn = view.findViewById<TextView>(R.id.trimStartMinusBtn)
+            val startPlusBtn = view.findViewById<TextView>(R.id.trimStartPlusBtn)
+            val endMinusBtn = view.findViewById<TextView>(R.id.trimEndMinusBtn)
+            val endPlusBtn = view.findViewById<TextView>(R.id.trimEndPlusBtn)
+            val saveCutBtn = view.findViewById<TextView>(R.id.trimSaveCutButton)
+            val saveFullBtn = view.findViewById<TextView>(R.id.trimSaveFullButton)
+            val cancelBtn = view.findViewById<TextView>(R.id.trimCancelButton)
+
+            var durationMs = initialDurationMs
+            var currentRange = VideoTrimHelper.normalizeRange(durationMs, 0L, durationMs)
+            var previewSelectionOnly = false
+
+            fun syncLabels() {
+                totalDurationText.text = VideoTrimHelper.formatTimestamp(durationMs)
+                startLabel.text = "MULAI: ${VideoTrimHelper.formatTimestamp(currentRange.startMs)}"
+                endLabel.text = "AKHIR: ${VideoTrimHelper.formatTimestamp(currentRange.endMs)}"
+                clipLengthLabel.text = "DURASI: ${VideoTrimHelper.formatTimestamp(currentRange.durationMs)}"
+            }
+
+            fun configureSlider(newDurationMs: Long, resetHandles: Boolean) {
+                durationMs = newDurationMs.coerceAtLeast(1000L)
+                currentRange = if (resetHandles) {
+                    VideoTrimHelper.normalizeRange(durationMs, 0L, durationMs)
+                } else {
+                    VideoTrimHelper.normalizeRange(durationMs, currentRange.startMs, currentRange.endMs)
+                }
+                rangeSlider.valueFrom = 0f
+                rangeSlider.valueTo = durationMs.toFloat()
+                rangeSlider.setMinSeparationValue(minOf(VideoTrimHelper.MIN_CLIP_DURATION_MS, durationMs).toFloat())
+                rangeSlider.values = listOf(currentRange.startMs.toFloat(), currentRange.endMs.toFloat())
+                syncLabels()
+            }
+
+            val player = ExoPlayer.Builder(this).build()
+            playerView.player = player
+            player.repeatMode = Player.REPEAT_MODE_ONE
+            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
+            player.prepare()
+            player.playWhenReady = true
+            configureSlider(initialDurationMs, resetHandles = true)
+
+            val handler = android.os.Handler(mainLooper)
+            val ticker = object : Runnable {
+                override fun run() {
+                    if (!dialog.isShowing) return
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    playheadBadge.text = VideoTrimHelper.formatTimestamp(pos)
+                    if (previewSelectionOnly && pos >= currentRange.endMs) {
+                        player.seekTo(currentRange.startMs)
+                    }
+                    playPauseButton.text = if (player.isPlaying) "⏸ JEDA" else "▶ PUTAR"
+                    handler.postDelayed(this, 100L)
+                }
+            }
+
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && player.duration > 0L && player.duration != durationMs) {
+                        configureSlider(player.duration, resetHandles = VideoTrimHelper.isFullClip(durationMs, currentRange))
+                    }
+                }
+            })
+
+            rangeSlider.addOnChangeListener { slider, _, fromUser ->
+                if (!fromUser) return@addOnChangeListener
+                val values = slider.values
+                if (values.size >= 2) {
+                    val prevStart = currentRange.startMs
+                    currentRange = VideoTrimHelper.normalizeRange(durationMs, values[0].toLong(), values[1].toLong())
+                    syncLabels()
+                    val seekTarget = if (currentRange.startMs != prevStart) currentRange.startMs else currentRange.endMs
+                    player.seekTo(seekTarget)
+                }
+            }
+
+            fun nudge(deltaStart: Long, deltaEnd: Long) {
+                previewSelectionOnly = false
+                currentRange = VideoTrimHelper.normalizeRange(
+                    durationMs,
+                    currentRange.startMs + deltaStart,
+                    currentRange.endMs + deltaEnd
+                )
+                rangeSlider.values = listOf(currentRange.startMs.toFloat(), currentRange.endMs.toFloat())
+                syncLabels()
+                player.seekTo(if (deltaStart != 0L) currentRange.startMs else currentRange.endMs)
+            }
+
+            startMinusBtn.setOnClickListener { nudge(-1000L, 0L) }
+            startPlusBtn.setOnClickListener { nudge(1000L, 0L) }
+            endMinusBtn.setOnClickListener { nudge(0L, -1000L) }
+            endPlusBtn.setOnClickListener { nudge(0L, 1000L) }
+
+            playPauseButton.setOnClickListener {
+                previewSelectionOnly = false
+                if (player.isPlaying) player.pause() else player.play()
+            }
+            previewSelectionButton.setOnClickListener {
+                previewSelectionOnly = true
+                player.seekTo(currentRange.startMs)
+                player.play()
+            }
+
+            fun finishWith(decision: TrimDecision) {
+                if (continuation.isActive) continuation.resume(decision)
+                dialog.dismiss()
+            }
+
+            saveCutBtn.setOnClickListener { finishWith(TrimDecision.Trim(currentRange)) }
+            saveFullBtn.setOnClickListener { finishWith(TrimDecision.SaveFull) }
+            cancelBtn.setOnClickListener { finishWith(TrimDecision.Cancel) }
+            dialog.setOnCancelListener { finishWith(TrimDecision.Cancel) }
+            dialog.setOnDismissListener {
+                handler.removeCallbacks(ticker)
+                player.release()
+            }
+            continuation.invokeOnCancellation {
+                runOnUiThread {
+                    handler.removeCallbacks(ticker)
+                    player.release()
+                    if (dialog.isShowing) dialog.dismiss()
+                }
+            }
+            dialog.show()
+            handler.post(ticker)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun trimVideoWithTransformer(
+        inputFile: File,
+        outputFile: File,
+        range: TrimRange
+    ) = withContext(Dispatchers.Main) {
+        progressBar.isIndeterminate = false
+        progressBar.max = 100
+        progressBar.progress = 0
+        percentTextView.text = "POTONG 0%"
+        statusTextView.text = "> Memotong presisi dengan Media3 Transformer..."
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(inputFile))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(range.startMs)
+                    .setEndPositionMs(range.endMs)
+                    .build()
+            )
+            .build()
+        val editedMediaItem = EditedMediaItem.Builder(mediaItem).build()
+
+        suspendCancellableCoroutine<Unit> { continuation ->
+            val handler = android.os.Handler(mainLooper)
+            val progressHolder = ProgressHolder()
+            lateinit var transformer: Transformer
+            val poller = object : Runnable {
+                override fun run() {
+                    if (!continuation.isActive) return
+                    val state = transformer.getProgress(progressHolder)
+                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                        val pct = progressHolder.progress.coerceIn(0, 99)
+                        progressBar.progress = pct
+                        percentTextView.text = "POTONG $pct%"
+                    }
+                    handler.postDelayed(this, 150L)
+                }
+            }
+
+            transformer = Transformer.Builder(this@MainActivity)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        handler.removeCallbacks(poller)
+                        progressBar.progress = 100
+                        percentTextView.text = "POTONG 100%"
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        handler.removeCallbacks(poller)
+                        if (continuation.isActive) {
+                            continuation.resumeWith(
+                                Result.failure(IOException("Gagal memotong video: ${exportException.message ?: "ExportError"}", exportException))
+                            )
+                        }
+                    }
+                })
+                .build()
+
+            continuation.invokeOnCancellation {
+                handler.removeCallbacks(poller)
+                runCatching { transformer.cancel() }
+            }
+
+            transformer.start(editedMediaItem, outputFile.absolutePath)
+            handler.post(poller)
         }
     }
 
@@ -1218,12 +1605,12 @@ class MainActivity : AppCompatActivity() {
         media: MediaResult,
         itemPosition: Int,
         itemCount: Int
-    ) {
+    ): DownloadFormat {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             .build()
-        withResponse(request) { response ->
+        return withResponse(request) { response ->
             if (response.code != 200 && response.code != 206) {
                 throw IOException("HTTP ${response.code}: stream $stageLabel tidak tersedia.")
             }
@@ -1240,7 +1627,7 @@ class MainActivity : AppCompatActivity() {
                     headerSize += count
                 }
                 input.reset()
-                MediaDownloadPolicy.detectFormat(header.copyOf(headerSize), audioOnly)
+                val detected = MediaDownloadPolicy.detectFormat(header.copyOf(headerSize), audioOnly)
 
                 withContext(Dispatchers.Main) {
                     progressBar.visibility = View.VISIBLE
@@ -1277,6 +1664,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 MediaDownloadPolicy.requireComplete(contentLength, bytesCopied)
+                detected
             }
         }
     }

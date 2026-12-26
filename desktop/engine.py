@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -888,6 +889,100 @@ def _download_ytdlp(options, item, stage, cancel, report, log):
         with merged_path.open('rb') as source:
             _validate_media(source.read(4096), expected='video', extension='mp4')
         return merged_path, 'mp4'
+
+
+def normalize_trim_range(duration_ms: int, start_ms: int, end_ms: int) -> tuple[int, int]:
+    """Clamp and validate a video trim range with at least a 500ms clip span."""
+    if duration_ms <= 0:
+        raise DownloadError('Invalid video duration for trimming')
+    min_span = min(500, duration_ms)
+    clamped_start = max(0, min(int(start_ms), duration_ms - min_span))
+    clamped_end = max(min_span, min(int(end_ms), duration_ms))
+    if clamped_end - clamped_start < min_span:
+        clamped_end = min(duration_ms, clamped_start + min_span)
+        clamped_start = max(0, clamped_end - min_span)
+    return clamped_start, clamped_end
+
+
+def publish_staged_file(stage_path: Path, destination: Path, title: str, extension: str, cancel: threading.Event) -> Path:
+    """Publish a staged local file uniquely into destination without overwriting existing files."""
+    _check(cancel)
+    dest = Path(destination)
+    dest.mkdir(parents=True, exist_ok=True)
+    return _publish(Path(stage_path), dest, title, extension.lstrip('.') or 'mp4', cancel)
+
+
+def trim_video(
+    input_path: Path,
+    destination: Path,
+    start_ms: int,
+    end_ms: int,
+    cancel: threading.Event,
+    progress: Callable[[int, str], None],
+    log: Callable[[str], None],
+    title: str | None = None,
+) -> Path:
+    """Trim a local video file accurately to [start_ms, end_ms] using FFmpeg."""
+    _check(cancel)
+    source = Path(input_path)
+    if not source.is_file():
+        raise DownloadError('Video file for trimming was not found')
+    ffmpeg_path = _find_ffmpeg()
+    if not ffmpeg_path:
+        raise DownloadError('FFmpeg is required to trim videos. Install FFmpeg or save the full video.')
+    start = max(0, int(start_ms))
+    end = int(end_ms)
+    if end - start < 200:
+        raise DownloadError('Trim duration is too short (minimum 0.2s)')
+
+    dest_dir = Path(destination)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    base_title = title or f'{source.stem}_trim'
+    start_sec = f'{start / 1000:.3f}'
+    dur_sec = f'{(end - start) / 1000:.3f}'
+    log(f'Trimming video [{start / 1000:.1f}s - {end / 1000:.1f}s] via FFmpeg...')
+    progress(10, f'Memotong video ({start / 1000:.1f}s - {end / 1000:.1f}s)...')
+
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    with tempfile.TemporaryDirectory(prefix='.trim-', suffix='.part', dir=dest_dir) as folder:
+        temp_out = Path(folder) / 'trimmed.mp4'
+        cmd = [
+            ffmpeg_path, '-y', '-loglevel', 'error',
+            '-ss', start_sec, '-i', str(source), '-t', dur_sec,
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+            '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+            str(temp_out),
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
+        stderr_out = ''
+        try:
+            while True:
+                if cancel.is_set():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    raise DownloadCancelled('Trim cancelled')
+                ret = proc.poll()
+                if ret is not None:
+                    _, stderr_out = proc.communicate()
+                    break
+                time.sleep(0.15)
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            raise
+
+        _check(cancel)
+        if proc.returncode != 0 or not temp_out.is_file() or temp_out.stat().st_size == 0:
+            detail = (stderr_out or '').strip() or f'exit code {proc.returncode}'
+            raise DownloadError(f'FFmpeg trim failed: {detail}')
+        progress(90, 'Menyimpan hasil potongan...')
+        final = _publish(temp_out, dest_dir, base_title, 'mp4', cancel)
+        log(f'Saved trimmed video: {final.name}')
+        progress(100, f'Tersimpan {final.name}')
+        return final
 
 
 def download_media(options: DownloadOptions, items: list[MediaItem], cancel: threading.Event,

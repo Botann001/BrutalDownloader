@@ -435,6 +435,19 @@
                     android:background="#000000" />
             </LinearLayout>
 
+            <!-- TRIM MODE TOGGLE -->
+            <CheckBox
+                android:id="@+id/trimModeCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:checked="true"
+                android:fontFamily="monospace"
+                android:text="Preview &amp; potong video sebelum simpan"
+                android:textColor="@color/brutalInk"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
             <!-- MAIN DOWNLOAD BUTTON -->
             <LinearLayout
                 android:id="@+id/downloadButton"
