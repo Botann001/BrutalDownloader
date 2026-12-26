@@ -815,6 +815,24 @@ class EngineTests(unittest.TestCase):
         self.assertIn('1.500', seen_cmds[0])
         self.assertIn('3.000', seen_cmds[0])
 
+        multi_cmds = []
+
+        def fake_popen_multi(cmd, **kwargs):
+            multi_cmds.append(cmd)
+            return FakeProc(cmd)
+
+        with patch('engine._find_ffmpeg', return_value='ffmpeg.exe'), \
+             patch('engine._has_audio_stream', return_value=True), \
+             patch('engine.subprocess.Popen', side_effect=fake_popen_multi):
+            edited = engine.export_timeline(
+                src, out_dir, [(0, 2_000), (5_000, 8_000)], self.cancel, self.progress, self.log
+            )
+        self.assertTrue(edited.is_file())
+        fc = multi_cmds[0][multi_cmds[0].index('-filter_complex') + 1]
+        self.assertIn('trim=start=0.000:end=2.000', fc)
+        self.assertIn('trim=start=5.000:end=8.000', fc)
+        self.assertIn('concat=n=2:v=1:a=1', fc)
+
 
 REAL_SEND = requests.Session.send
 REAL_YDL = yt_dlp.YoutubeDL

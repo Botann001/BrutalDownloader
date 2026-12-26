@@ -912,6 +912,66 @@ def publish_staged_file(stage_path: Path, destination: Path, title: str, extensi
     return _publish(Path(stage_path), dest, title, extension.lstrip('.') or 'mp4', cancel)
 
 
+def _run_ffmpeg(cmd: list[str], cancel: threading.Event, label: str = 'FFmpeg') -> None:
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
+    stderr_out = ''
+    try:
+        while True:
+            if cancel.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise DownloadCancelled(f'{label} dibatalkan')
+            ret = proc.poll()
+            if ret is not None:
+                _, stderr_out = proc.communicate()
+                break
+            time.sleep(0.15)
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        raise
+    _check(cancel)
+    if proc.returncode != 0:
+        detail = (stderr_out or '').strip() or f'exit code {proc.returncode}'
+        raise DownloadError(f'{label} failed: {detail}')
+
+
+def _has_audio_stream(ffmpeg_path: str, source: Path) -> bool:
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    res = subprocess.run(
+        [ffmpeg_path, '-hide_banner', '-i', str(source)],
+        capture_output=True, text=True, creationflags=flags, timeout=15,
+    )
+    return bool(re.search(r'Stream\s+#0:.*:\s+Audio:', res.stderr or ''))
+
+
+def extract_timeline_thumbnails(input_path: Path, output_dir: Path, duration_ms: int, count: int = 12) -> list[Path]:
+    """Generate small JPEG thumbnails across a video for the visual timeline."""
+    ffmpeg_path = _find_ffmpeg()
+    source = Path(input_path)
+    if not ffmpeg_path or not source.is_file() or duration_ms <= 0:
+        return []
+    safe_count = max(4, min(int(count), 16))
+    fps = safe_count / max(0.5, duration_ms / 1000.0)
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    pattern = str(out / 'thumb_%03d.jpg')
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+    subprocess.run(
+        [
+            ffmpeg_path, '-y', '-loglevel', 'error',
+            '-i', str(source), '-vf', f'fps={fps:.5f},scale=140:-1',
+            '-frames:v', str(safe_count), pattern,
+        ],
+        capture_output=True, text=True, creationflags=flags, timeout=25,
+    )
+    return sorted(out.glob('thumb_*.jpg'))
+
+
 def trim_video(
     input_path: Path,
     destination: Path,
@@ -943,7 +1003,6 @@ def trim_video(
     log(f'Trimming video [{start / 1000:.1f}s - {end / 1000:.1f}s] via FFmpeg...')
     progress(10, f'Memotong video ({start / 1000:.1f}s - {end / 1000:.1f}s)...')
 
-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     with tempfile.TemporaryDirectory(prefix='.trim-', suffix='.part', dir=dest_dir) as folder:
         temp_out = Path(folder) / 'trimmed.mp4'
         cmd = [
@@ -953,34 +1012,84 @@ def trim_video(
             '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
             str(temp_out),
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=flags)
-        stderr_out = ''
-        try:
-            while True:
-                if cancel.is_set():
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                    raise DownloadCancelled('Trim cancelled')
-                ret = proc.poll()
-                if ret is not None:
-                    _, stderr_out = proc.communicate()
-                    break
-                time.sleep(0.15)
-        except BaseException:
-            if proc.poll() is None:
-                proc.kill()
-            raise
-
-        _check(cancel)
-        if proc.returncode != 0 or not temp_out.is_file() or temp_out.stat().st_size == 0:
-            detail = (stderr_out or '').strip() or f'exit code {proc.returncode}'
-            raise DownloadError(f'FFmpeg trim failed: {detail}')
+        _run_ffmpeg(cmd, cancel, 'FFmpeg trim')
+        if not temp_out.is_file() or temp_out.stat().st_size == 0:
+            raise DownloadError('FFmpeg trim produced an empty file')
         progress(90, 'Menyimpan hasil potongan...')
         final = _publish(temp_out, dest_dir, base_title, 'mp4', cancel)
         log(f'Saved trimmed video: {final.name}')
+        progress(100, f'Tersimpan {final.name}')
+        return final
+
+
+def export_timeline(
+    input_path: Path,
+    destination: Path,
+    segments: list[tuple[int, int]],
+    cancel: threading.Event,
+    progress: Callable[[int, str], None],
+    log: Callable[[str], None],
+    title: str | None = None,
+) -> Path:
+    """Export one or more kept timeline segments concatenated into a single MP4 via FFmpeg."""
+    _check(cancel)
+    if not segments:
+        raise DownloadError('Minimal 1 segmen video harus dipertahankan')
+    cleaned = [(max(0, int(s)), int(e)) for s, e in segments]
+    for s, e in cleaned:
+        if e - s < 200:
+            raise DownloadError('Durasi klip terlalu pendek (minimal 0.2 detik)')
+    if len(cleaned) == 1:
+        return trim_video(input_path, destination, cleaned[0][0], cleaned[0][1], cancel, progress, log, title=title)
+
+    source = Path(input_path)
+    if not source.is_file():
+        raise DownloadError('Video file for timeline export was not found')
+    ffmpeg_path = _find_ffmpeg()
+    if not ffmpeg_path:
+        raise DownloadError('FFmpeg is required to export edited timelines. Install FFmpeg or save the full video.')
+
+    dest_dir = Path(destination)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    base_title = title or f'{source.stem}_edit'
+    has_audio = _has_audio_stream(ffmpeg_path, source)
+
+    parts = []
+    concat_inputs = []
+    for idx, (s, e) in enumerate(cleaned):
+        start_s, end_s = f'{s / 1000:.3f}', f'{e / 1000:.3f}'
+        parts.append(f'[0:v]trim=start={start_s}:end={end_s},setpts=PTS-STARTPTS[v{idx}]')
+        concat_inputs.append(f'[v{idx}]')
+        if has_audio:
+            parts.append(f'[0:a]atrim=start={start_s}:end={end_s},asetpts=PTS-STARTPTS[a{idx}]')
+            concat_inputs.append(f'[a{idx}]')
+
+    n = len(cleaned)
+    if has_audio:
+        parts.append(''.join(concat_inputs) + f'concat=n={n}:v=1:a=1[outv][outa]')
+    else:
+        parts.append(''.join(concat_inputs) + f'concat=n={n}:v=1:a=0[outv]')
+    filter_complex = ';'.join(parts)
+
+    log(f'Mengekspor {n} segmen video ({sum(e - s for s, e in cleaned) / 1000:.1f}s) via FFmpeg...')
+    progress(15, f'Menggabungkan {n} segmen video...')
+
+    with tempfile.TemporaryDirectory(prefix='.edit-', suffix='.part', dir=dest_dir) as folder:
+        temp_out = Path(folder) / 'edited.mp4'
+        cmd = [
+            ffmpeg_path, '-y', '-loglevel', 'error',
+            '-i', str(source), '-filter_complex', filter_complex,
+            '-map', '[outv]',
+        ]
+        if has_audio:
+            cmd.extend(['-map', '[outa]', '-c:a', 'aac', '-b:a', '192k'])
+        cmd.extend(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-movflags', '+faststart', str(temp_out)])
+        _run_ffmpeg(cmd, cancel, 'FFmpeg timeline export')
+        if not temp_out.is_file() or temp_out.stat().st_size == 0:
+            raise DownloadError('FFmpeg timeline export produced an empty file')
+        progress(90, 'Menyimpan hasil edit timeline...')
+        final = _publish(temp_out, dest_dir, base_title, 'mp4', cancel)
+        log(f'Saved edited video: {final.name}')
         progress(100, f'Tersimpan {final.name}')
         return final
 

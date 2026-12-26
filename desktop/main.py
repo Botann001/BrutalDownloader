@@ -18,6 +18,7 @@ if "--smoke-test" in sys.argv:
 
 from PySide6.QtCore import (
     QObject,
+    QPoint,
     QSettings,
     QStandardPaths,
     Qt,
@@ -27,7 +28,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QFont
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QFont, QPainter, QPen, QPixmap, QPolygon
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -57,12 +58,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-try:
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-    from PySide6.QtMultimediaWidgets import QVideoWidget
-    HAS_MULTIMEDIA = True
-except ImportError:
-    HAS_MULTIMEDIA = False
+
+def _load_multimedia():
+    try:
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtMultimediaWidgets import QVideoWidget
+        return QAudioOutput, QMediaPlayer, QVideoWidget
+    except ImportError:
+        return None
 
 
 STYLE = """
@@ -331,11 +334,10 @@ class Worker(QObject):
             if self.cancel.is_set():
                 raise engine.DownloadCancelled("Operasi dibatalkan.")
             if self.operation == "trim":
-                result = [engine.trim_video(
+                result = [engine.export_timeline(
                     self.values["input_path"],
                     self.values["output_dir"],
-                    self.values["start_ms"],
-                    self.values["end_ms"],
+                    self.values["segments"],
                     self.cancel,
                     self.progress.emit,
                     self.log.emit,
@@ -430,17 +432,282 @@ def format_trim_timestamp(ms: int) -> str:
     return f"{minutes:02d}:{seconds:02d}.{tenths}"
 
 
+class TimelineClip:
+    def __init__(self, start_ms: int, end_ms: int, deleted: bool = False):
+        self.start_ms = int(start_ms)
+        self.end_ms = int(end_ms)
+        self.deleted = bool(deleted)
+
+    @property
+    def duration_ms(self) -> int:
+        return max(0, self.end_ms - self.start_ms)
+
+
+class VideoTimelineEditor:
+    MIN_CLIP_MS = 300
+
+    def __init__(self, initial_duration_ms: int):
+        self.duration_ms = max(1000, int(initial_duration_ms))
+        self._clips: list[TimelineClip] = [TimelineClip(0, self.duration_ms, False)]
+        self.selected_index = 0
+        self._undo_stack: list[tuple[list[TimelineClip], int]] = []
+
+    def reset_duration(self, duration_ms: int) -> None:
+        safe = max(1000, int(duration_ms))
+        if safe == self.duration_ms:
+            return
+        self.duration_ms = safe
+        self._undo_stack.clear()
+        self._clips = [TimelineClip(0, self.duration_ms, False)]
+        self.selected_index = 0
+
+    def clips(self) -> list[TimelineClip]:
+        return list(self._clips)
+
+    def selected_clip(self) -> TimelineClip | None:
+        if 0 <= self.selected_index < len(self._clips):
+            return self._clips[self.selected_index]
+        return None
+
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    def kept_duration_ms(self) -> int:
+        return sum(clip.duration_ms for clip in self._clips if not clip.deleted)
+
+    def kept_clip_count(self) -> int:
+        return sum(1 for clip in self._clips if not clip.deleted)
+
+    def _clip_index_at(self, ms: int) -> int:
+        clamped = max(0, min(int(ms), self.duration_ms))
+        for idx, clip in enumerate(self._clips):
+            if clip.start_ms <= clamped < clip.end_ms:
+                return idx
+        return len(self._clips) - 1
+
+    def can_split_at(self, playhead_ms: int) -> bool:
+        if not self._clips:
+            return False
+        clip = self._clips[self._clip_index_at(playhead_ms)]
+        return (playhead_ms - clip.start_ms) >= self.MIN_CLIP_MS and (clip.end_ms - playhead_ms) >= self.MIN_CLIP_MS
+
+    def split_at(self, playhead_ms: int) -> bool:
+        if not self.can_split_at(playhead_ms):
+            return False
+        idx = self._clip_index_at(playhead_ms)
+        clip = self._clips[idx]
+        self._undo_stack.append(([TimelineClip(c.start_ms, c.end_ms, c.deleted) for c in self._clips], self.selected_index))
+        split_pos = int(playhead_ms)
+        self._clips[idx:idx + 1] = [
+            TimelineClip(clip.start_ms, split_pos, clip.deleted),
+            TimelineClip(split_pos, clip.end_ms, clip.deleted),
+        ]
+        self.selected_index = idx + 1
+        return True
+
+    def select_clip_at(self, ms: int) -> int:
+        self.selected_index = self._clip_index_at(ms)
+        return self.selected_index
+
+    def can_toggle_delete_selected(self) -> bool:
+        clip = self.selected_clip()
+        if clip is None:
+            return False
+        return clip.deleted or self.kept_clip_count() > 1
+
+    def toggle_delete_selected(self) -> bool:
+        clip = self.selected_clip()
+        if clip is None or (not clip.deleted and self.kept_clip_count() <= 1):
+            return False
+        self._undo_stack.append(([TimelineClip(c.start_ms, c.end_ms, c.deleted) for c in self._clips], self.selected_index))
+        clip.deleted = not clip.deleted
+        return True
+
+    def undo(self) -> bool:
+        if not self._undo_stack:
+            return False
+        prev_clips, prev_idx = self._undo_stack.pop()
+        self._clips = prev_clips
+        self.selected_index = max(0, min(prev_idx, len(self._clips) - 1))
+        return True
+
+    def export_segments(self) -> list[tuple[int, int]]:
+        merged: list[tuple[int, int]] = []
+        for clip in self._clips:
+            if clip.deleted or clip.duration_ms <= 0:
+                continue
+            if merged and merged[-1][1] == clip.start_ms:
+                merged[-1] = (merged[-1][0], clip.end_ms)
+            else:
+                merged.append((clip.start_ms, clip.end_ms))
+        return merged
+
+    def is_full_original(self) -> bool:
+        segs = self.export_segments()
+        return len(segs) == 1 and segs[0][0] <= 50 and segs[0][1] >= (self.duration_ms - 50)
+
+    def next_kept_playback_position(self, current_ms: int) -> int | None:
+        kept = [c for c in self._clips if not c.deleted]
+        if not kept:
+            return None
+        idx = self._clip_index_at(current_ms)
+        cur = self._clips[idx]
+        if not cur.deleted and current_ms < cur.end_ms - 40:
+            return None
+        for clip in kept:
+            if clip.start_ms > current_ms:
+                return clip.start_ms
+        return kept[0].start_ms
+
+
+class CapCutTimelineWidget(QWidget):
+    scrubbed = Signal(int)
+    clipSelected = Signal(int)
+    thumbsReady = Signal(list)
+
+    def __init__(self, editor: VideoTimelineEditor, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.editor = editor
+        self.playhead_ms = 0
+        self.zoom_factor = 1
+        self._pixmaps: list[QPixmap] = []
+        self._dragging = False
+        self._down_x = 0
+        self.setMinimumHeight(112)
+        self.setFixedHeight(112)
+        self.thumbsReady.connect(self._set_thumbnails)
+
+    def set_playhead(self, ms: int) -> None:
+        self.playhead_ms = max(0, min(int(ms), self.editor.duration_ms))
+        self.update()
+
+    def set_zoom(self, zoom: int, viewport_width: int) -> None:
+        self.zoom_factor = max(1, min(int(zoom), 8))
+        target_w = max(viewport_width - 4, int((viewport_width - 4) * self.zoom_factor))
+        self.setFixedWidth(max(400, target_w))
+        self.update()
+
+    @Slot(list)
+    def _set_thumbnails(self, paths: list[str]) -> None:
+        self._pixmaps = [QPixmap(p) for p in paths if Path(p).is_file()]
+        self.update()
+
+    def _track_rect(self) -> tuple[int, int, int, int]:
+        pad = 14
+        top = 24
+        bottom = self.height() - 8
+        return pad, top, max(10, self.width() - pad * 2), max(10, bottom - top)
+
+    def _ms_to_x(self, ms: int, left: int, track_w: int) -> int:
+        if self.editor.duration_ms <= 0:
+            return left
+        frac = max(0.0, min(1.0, ms / self.editor.duration_ms))
+        return left + int(frac * track_w)
+
+    def _x_to_ms(self, x: float, left: int, track_w: int) -> int:
+        if track_w <= 0 or self.editor.duration_ms <= 0:
+            return 0
+        frac = max(0.0, min(1.0, (x - left) / track_w))
+        return int(frac * self.editor.duration_ms)
+
+    def paintEvent(self, event: Any) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        left, top, track_w, track_h = self._track_rect()
+        dur = self.editor.duration_ms
+
+        # 1. Time Ruler
+        ticks = max(4, 4 * self.zoom_factor)
+        painter.setPen(QPen(QColor("#7F7B72"), 1))
+        painter.setFont(QFont("Consolas", 8))
+        for i in range(ticks + 1):
+            ms = (dur * i) // ticks
+            x = self._ms_to_x(ms, left, track_w)
+            painter.drawLine(x, top - 6, x, top - 1)
+            lbl = format_trim_timestamp(ms).split(".")[0]
+            tx = max(2, min(self.width() - 42, x - 14))
+            painter.drawText(tx, 14, lbl)
+
+        # 2. Filmstrip background + thumbnails
+        painter.fillRect(left, top, track_w, track_h, QColor("#181822"))
+        if self._pixmaps:
+            cell_w = track_w / len(self._pixmaps)
+            for i, pm in enumerate(self._pixmaps):
+                if not pm.isNull():
+                    painter.drawPixmap(int(left + i * cell_w), top, int(cell_w) + 1, track_h, pm)
+
+        # 3. Clip blocks, deleted hatch, and borders
+        for idx, clip in enumerate(self.editor.clips()):
+            cl = self._ms_to_x(clip.start_ms, left, track_w)
+            cr = self._ms_to_x(clip.end_ms, left, track_w)
+            cw = max(2, cr - cl)
+            if clip.deleted:
+                painter.fillRect(cl, top, cw, track_h, QColor(9, 9, 13, 200))
+                painter.save()
+                painter.setClipRect(cl, top, cw, track_h)
+                painter.setPen(QPen(QColor("#FF554D"), 2))
+                sx = cl - track_h
+                while sx < cl + cw:
+                    painter.drawLine(sx, top + track_h, sx + track_h, top)
+                    sx += 12
+                painter.restore()
+            if idx > 0:
+                painter.setPen(QPen(QColor("#111111"), 3))
+                painter.drawLine(cl, top, cl, top + track_h)
+            is_sel = idx == self.editor.selected_index
+            painter.setPen(QPen(QColor("#C6FF3D") if is_sel else QColor("#E8E3D9"), 3 if is_sel else 2))
+            painter.drawRect(cl, top, cw, track_h)
+
+        # 4. Playhead needle + top triangle
+        px = self._ms_to_x(self.playhead_ms, left, track_w)
+        painter.setPen(QPen(QColor("#FFFFFF"), 2))
+        painter.drawLine(px, top - 4, px, self.height())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#C6FF3D"))
+        painter.drawPolygon(QPolygon([QPoint(px - 7, top - 11), QPoint(px + 7, top - 11), QPoint(px, top)]))
+
+    def mousePressEvent(self, event: Any) -> None:
+        left, _, track_w, _ = self._track_rect()
+        self._down_x = event.position().x()
+        self._dragging = False
+        ms = self._x_to_ms(self._down_x, left, track_w)
+        self.set_playhead(ms)
+        self.scrubbed.emit(ms)
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        left, _, track_w, _ = self._track_rect()
+        x = event.position().x()
+        if abs(x - self._down_x) > 4:
+            self._dragging = True
+        ms = self._x_to_ms(x, left, track_w)
+        self.set_playhead(ms)
+        self.scrubbed.emit(ms)
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        left, _, track_w, _ = self._track_rect()
+        ms = self._x_to_ms(event.position().x(), left, track_w)
+        self.set_playhead(ms)
+        self.scrubbed.emit(ms)
+        if not self._dragging:
+            idx = self.editor.select_clip_at(ms)
+            self.clipSelected.emit(idx)
+            self.update()
+
+
 class VideoTrimDialog(QDialog):
     def __init__(self, video_path: Path, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Preview & Potong Video")
-        self.resize(760, 650)
+        self.setWindowTitle("Timeline Potong Video (Ala CapCut)")
+        self.resize(820, 680)
         self.video_path = Path(video_path)
         self.choice = "cancel"
+        self.segments: list[tuple[int, int]] = []
         self.duration_ms = 0
-        self.start_ms = 0
-        self.end_ms = 0
-        self._preview_selection_only = False
+        self.editor = VideoTimelineEditor(1000)
+        self._zoom_levels = (1, 2, 4)
+        self._zoom_idx = 0
+        self._thumb_dir = tempfile.TemporaryDirectory(prefix="brutal-thumbs-")
+        self._mm = _load_multimedia()
         self._player = None
         self._audio_output = None
 
@@ -448,83 +715,74 @@ class VideoTrimDialog(QDialog):
         layout.setSpacing(10)
 
         top = QHBoxLayout()
-        badge = label("PREVIEW & POTONG VIDEO", "badge")
+        badge = label("TIMELINE POTONG (ALA CAPCUT)", "badge")
         badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         top.addWidget(badge)
         top.addStretch()
-        self.playhead_label = label("00:00.0 / 00:00.0", "muted")
-        top.addWidget(self.playhead_label)
+        self.summary_label = label("AKTIF: 00:00.0 / 00:00.0", "section")
+        top.addWidget(self.summary_label)
         layout.addLayout(top)
 
-        if HAS_MULTIMEDIA:
+        if self._mm is not None:
+            QAudioOutput, QMediaPlayer, QVideoWidget = self._mm
             video_frame = QFrame()
             video_frame.setStyleSheet("background: #000000; border: 3px solid #111111;")
             vf_layout = QVBoxLayout(video_frame)
             vf_layout.setContentsMargins(0, 0, 0, 0)
             self.video_widget = QVideoWidget()
-            self.video_widget.setMinimumSize(640, 320)
+            self.video_widget.setMinimumSize(640, 300)
             vf_layout.addWidget(self.video_widget)
             layout.addWidget(video_frame, 1)
         else:
             layout.addWidget(label("Preview video tidak tersedia (QtMultimedia belum terpasang).", "muted", True))
 
-        self.scrub_slider = QSlider(Qt.Orientation.Horizontal)
-        self.scrub_slider.setRange(0, 0)
-        layout.addWidget(self.scrub_slider)
-
-        play_row = QHBoxLayout()
+        transport = QHBoxLayout()
         self.play_button = QPushButton("▶ Putar / Jeda")
-        self.preview_clip_button = QPushButton("▶ Putar Pilihan")
-        self.preview_clip_button.setObjectName("pop")
-        play_row.addWidget(self.play_button)
-        play_row.addWidget(self.preview_clip_button)
-        play_row.addStretch()
-        layout.addLayout(play_row)
+        self.step_back_btn = QPushButton("-0.5s")
+        self.step_fwd_btn = QPushButton("+0.5s")
+        self.playhead_label = label("00:00.0 / 00:00.0", "muted")
+        self.zoom_btn = QPushButton("Zoom 1x")
+        self.zoom_btn.setObjectName("pop")
+        transport.addWidget(self.play_button)
+        transport.addWidget(self.step_back_btn)
+        transport.addWidget(self.step_fwd_btn)
+        transport.addStretch()
+        transport.addWidget(self.playhead_label)
+        transport.addSpacing(10)
+        transport.addWidget(self.zoom_btn)
+        layout.addLayout(transport)
 
-        range_card = QFrame()
-        range_card.setObjectName("card")
-        rc = QVBoxLayout(range_card)
-        rc.setContentsMargins(12, 10, 12, 10)
-        rc.setSpacing(8)
+        timeline_card = QFrame()
+        timeline_card.setObjectName("card")
+        tc = QVBoxLayout(timeline_card)
+        tc.setContentsMargins(10, 8, 10, 8)
+        tc.setSpacing(6)
+        self.selected_clip_label = label("KLIP #1: 00:00.0 - 00:00.0 (DISIMPAN)", "accentNote")
+        tc.addWidget(self.selected_clip_label)
 
-        start_row = QHBoxLayout()
-        self.start_label = label("MULAI: 00:00.0", "section")
-        self.start_minus = QPushButton("-1s")
-        self.start_plus = QPushButton("+1s")
-        self.set_start_here = QPushButton("Set Mulai dari Posisi")
-        start_row.addWidget(self.start_label)
-        start_row.addStretch()
-        start_row.addWidget(self.start_minus)
-        start_row.addWidget(self.start_plus)
-        start_row.addWidget(self.set_start_here)
-        rc.addLayout(start_row)
+        self.timeline_scroll = QScrollArea()
+        self.timeline_scroll.setWidgetResizable(False)
+        self.timeline_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.timeline_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.timeline_scroll.setFixedHeight(132)
+        self.timeline = CapCutTimelineWidget(self.editor)
+        self.timeline_scroll.setWidget(self.timeline)
+        tc.addWidget(self.timeline_scroll)
+        tc.addWidget(label("Geser playhead ke detik tujuan -> klik BAGI -> klik segmen lalu HAPUS bagian yang tidak diinginkan.", "muted", True))
+        layout.addWidget(timeline_card)
 
-        self.start_slider = QSlider(Qt.Orientation.Horizontal)
-        self.start_slider.setRange(0, 0)
-        rc.addWidget(self.start_slider)
-
-        end_row = QHBoxLayout()
-        self.end_label = label("AKHIR: 00:00.0", "section")
-        self.end_minus = QPushButton("-1s")
-        self.end_plus = QPushButton("+1s")
-        self.set_end_here = QPushButton("Set Akhir dari Posisi")
-        end_row.addWidget(self.end_label)
-        end_row.addStretch()
-        end_row.addWidget(self.end_minus)
-        end_row.addWidget(self.end_plus)
-        end_row.addWidget(self.set_end_here)
-        rc.addLayout(end_row)
-
-        self.end_slider = QSlider(Qt.Orientation.Horizontal)
-        self.end_slider.setRange(0, 0)
-        rc.addWidget(self.end_slider)
-
-        self.clip_duration_label = label("DURASI POTONGAN: 00:00.0", "accentNote")
-        rc.addWidget(self.clip_duration_label)
-        layout.addWidget(range_card)
+        edit_bar = QHBoxLayout()
+        self.split_btn = QPushButton("✂ Bagi (Split)")
+        self.split_btn.setObjectName("pop")
+        self.delete_btn = QPushButton("🗑 Hapus Bagian")
+        self.undo_btn = QPushButton("↩ Undo")
+        edit_bar.addWidget(self.split_btn, 1)
+        edit_bar.addWidget(self.delete_btn, 1)
+        edit_bar.addWidget(self.undo_btn)
+        layout.addLayout(edit_bar)
 
         actions = QHBoxLayout()
-        self.save_trim_btn = QPushButton("Potong && Simpan")
+        self.save_trim_btn = QPushButton("✓ Ekspor && Simpan")
         self.save_trim_btn.setObjectName("primary")
         self.save_full_btn = QPushButton("Simpan Utuh")
         self.save_full_btn.setObjectName("pop")
@@ -534,23 +792,21 @@ class VideoTrimDialog(QDialog):
         actions.addWidget(self.cancel_btn)
         layout.addLayout(actions)
 
-        self.save_trim_btn.clicked.connect(self._accept_trim)
+        self.save_trim_btn.clicked.connect(self._accept_export)
         self.save_full_btn.clicked.connect(self._accept_full)
         self.cancel_btn.clicked.connect(self.reject)
-
         self.play_button.clicked.connect(self._toggle_play)
-        self.preview_clip_button.clicked.connect(self._play_selected_clip)
-        self.scrub_slider.sliderMoved.connect(self._seek_to)
-        self.start_slider.valueChanged.connect(self._on_start_changed)
-        self.end_slider.valueChanged.connect(self._on_end_changed)
-        self.start_minus.clicked.connect(lambda: self._nudge(-1000, 0))
-        self.start_plus.clicked.connect(lambda: self._nudge(1000, 0))
-        self.end_minus.clicked.connect(lambda: self._nudge(0, -1000))
-        self.end_plus.clicked.connect(lambda: self._nudge(0, 1000))
-        self.set_start_here.clicked.connect(lambda: self._set_from_playhead(True))
-        self.set_end_here.clicked.connect(lambda: self._set_from_playhead(False))
+        self.step_back_btn.clicked.connect(lambda: self._step(-500))
+        self.step_fwd_btn.clicked.connect(lambda: self._step(500))
+        self.zoom_btn.clicked.connect(self._cycle_zoom)
+        self.split_btn.clicked.connect(self._split_at_playhead)
+        self.delete_btn.clicked.connect(self._toggle_delete_selected)
+        self.undo_btn.clicked.connect(self._undo_edit)
+        self.timeline.scrubbed.connect(self._on_timeline_scrub)
+        self.timeline.clipSelected.connect(lambda _: self._sync_ui())
 
-        if HAS_MULTIMEDIA:
+        if self._mm is not None:
+            QAudioOutput, QMediaPlayer, _ = self._mm
             self._player = QMediaPlayer(self)
             self._audio_output = QAudioOutput(self)
             self._player.setAudioOutput(self._audio_output)
@@ -560,100 +816,112 @@ class VideoTrimDialog(QDialog):
             self._player.positionChanged.connect(self._on_position_changed)
             self._player.setSource(QUrl.fromLocalFile(str(self.video_path)))
             self._player.play()
+        self._sync_ui()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self.timeline.set_zoom(self._zoom_levels[self._zoom_idx], self.timeline_scroll.viewport().width())
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self.timeline.set_zoom(self._zoom_levels[self._zoom_idx], self.timeline_scroll.viewport().width())
+
+    def _start_thumbnail_worker(self, duration_ms: int) -> None:
+        def job() -> None:
+            engine = importlib.import_module("engine")
+            paths = engine.extract_timeline_thumbnails(self.video_path, Path(self._thumb_dir.name), duration_ms, count=12)
+            self.timeline.thumbsReady.emit([str(p) for p in paths])
+        threading.Thread(target=job, daemon=True).start()
 
     def _on_duration_changed(self, duration: int) -> None:
         if duration <= 0:
             return
         self.duration_ms = duration
-        self.start_ms = 0
-        self.end_ms = duration
-        for slider in (self.scrub_slider, self.start_slider, self.end_slider):
-            slider.blockSignals(True)
-            slider.setRange(0, duration)
-            slider.blockSignals(False)
-        self.end_slider.blockSignals(True)
-        self.end_slider.setValue(duration)
-        self.end_slider.blockSignals(False)
-        self._sync_labels()
+        self.editor.reset_duration(duration)
+        self.timeline.set_zoom(self._zoom_levels[self._zoom_idx], self.timeline_scroll.viewport().width())
+        self._start_thumbnail_worker(duration)
+        self._sync_ui()
 
     def _on_position_changed(self, pos: int) -> None:
-        self.playhead_label.setText(f"{format_trim_timestamp(pos)} / {format_trim_timestamp(self.duration_ms)}")
-        if not self.scrub_slider.isSliderDown():
-            self.scrub_slider.blockSignals(True)
-            self.scrub_slider.setValue(pos)
-            self.scrub_slider.blockSignals(False)
-        if self._preview_selection_only and self._player is not None and pos >= self.end_ms:
-            self._player.setPosition(self.start_ms)
+        if self._player is not None and self._mm is not None:
+            _, QMediaPlayer, _ = self._mm
+            if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+                jump_to = self.editor.next_kept_playback_position(pos)
+                if jump_to is not None:
+                    self._player.setPosition(jump_to)
+                    pos = jump_to
+        self.timeline.set_playhead(pos)
+        self.playhead_label.setText(f"{format_trim_timestamp(pos)} / {format_trim_timestamp(self.editor.duration_ms)}")
+        self.split_btn.setEnabled(self.editor.can_split_at(pos))
 
-    def _sync_labels(self) -> None:
-        self.start_label.setText(f"MULAI: {format_trim_timestamp(self.start_ms)}")
-        self.end_label.setText(f"AKHIR: {format_trim_timestamp(self.end_ms)}")
-        clip = max(0, self.end_ms - self.start_ms)
-        self.clip_duration_label.setText(f"DURASI POTONGAN: {format_trim_timestamp(clip)}")
-        self.playhead_label.setText(f"{format_trim_timestamp(self.scrub_slider.value())} / {format_trim_timestamp(self.duration_ms)}")
-
-    def _apply_range(self, start: int, end: int, seek_target: int | None = None) -> None:
-        if self.duration_ms <= 0:
-            return
-        min_span = min(500, self.duration_ms)
-        start = max(0, min(start, self.duration_ms - min_span))
-        end = max(min_span, min(end, self.duration_ms))
-        if end - start < min_span:
-            end = min(self.duration_ms, start + min_span)
-            start = max(0, end - min_span)
-        self.start_ms = start
-        self.end_ms = end
-        self.start_slider.blockSignals(True)
-        self.start_slider.setValue(start)
-        self.start_slider.blockSignals(False)
-        self.end_slider.blockSignals(True)
-        self.end_slider.setValue(end)
-        self.end_slider.blockSignals(False)
-        self._sync_labels()
-        if seek_target is not None and self._player is not None:
-            self._player.setPosition(seek_target)
-
-    def _on_start_changed(self, value: int) -> None:
-        self._preview_selection_only = False
-        end = max(self.end_ms, min(self.duration_ms, value + min(500, self.duration_ms)))
-        self._apply_range(value, end, value)
-
-    def _on_end_changed(self, value: int) -> None:
-        self._preview_selection_only = False
-        start = min(self.start_ms, max(0, value - min(500, self.duration_ms)))
-        self._apply_range(start, value, value)
-
-    def _nudge(self, d_start: int, d_end: int) -> None:
-        self._preview_selection_only = False
-        target = self.start_ms + d_start if d_start else self.end_ms + d_end
-        self._apply_range(self.start_ms + d_start, self.end_ms + d_end, target)
-
-    def _set_from_playhead(self, is_start: bool) -> None:
-        pos = self._player.position() if self._player is not None else self.scrub_slider.value()
-        if is_start:
-            self._on_start_changed(pos)
-        else:
-            self._on_end_changed(pos)
-
-    def _seek_to(self, pos: int) -> None:
+    def _on_timeline_scrub(self, ms: int) -> None:
         if self._player is not None:
-            self._player.setPosition(pos)
+            self._player.pause()
+            self._player.setPosition(ms)
+        self.editor.select_clip_at(ms)
+        self._sync_ui()
+
+    def _sync_ui(self) -> None:
+        pos = self.timeline.playhead_ms
+        self.summary_label.setText(f"AKTIF: {format_trim_timestamp(self.editor.kept_duration_ms())} / {format_trim_timestamp(self.editor.duration_ms)}")
+        self.playhead_label.setText(f"{format_trim_timestamp(pos)} / {format_trim_timestamp(self.editor.duration_ms)}")
+        clip = self.editor.selected_clip()
+        if clip is not None:
+            state = "DIHAPUS" if clip.deleted else "DISIMPAN"
+            self.selected_clip_label.setText(
+                f"KLIP #{self.editor.selected_index + 1}: {format_trim_timestamp(clip.start_ms)} - {format_trim_timestamp(clip.end_ms)} ({state})"
+            )
+            self.delete_btn.setText("♻ Pulihkan Bagian" if clip.deleted else "🗑 Hapus Bagian")
+        self.split_btn.setEnabled(self.editor.can_split_at(pos))
+        self.delete_btn.setEnabled(self.editor.can_toggle_delete_selected())
+        self.undo_btn.setEnabled(self.editor.can_undo())
+        self.timeline.update()
 
     def _toggle_play(self) -> None:
-        self._preview_selection_only = False
-        if self._player is None:
+        if self._player is None or self._mm is None:
             return
+        _, QMediaPlayer, _ = self._mm
         if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self._player.pause()
         else:
+            jump_to = self.editor.next_kept_playback_position(self.timeline.playhead_ms)
+            if jump_to is not None:
+                self._player.setPosition(jump_to)
+                self.timeline.set_playhead(jump_to)
             self._player.play()
 
-    def _play_selected_clip(self) -> None:
-        if self._player is None:
-            return
-        self._preview_selection_only = True
-        self._player.setPosition(self.start_ms)
-        self._player.play()
+    def _step(self, delta_ms: int) -> None:
+        if self._player is not None:
+            self._player.pause()
+        nxt = max(0, min(self.timeline.playhead_ms + delta_ms, self.editor.duration_ms))
+        if self._player is not None:
+            self._player.setPosition(nxt)
+        self.timeline.set_playhead(nxt)
+        self.editor.select_clip_at(nxt)
+        self._sync_ui()
+
+    def _cycle_zoom(self) -> None:
+        self._zoom_idx = (self._zoom_idx + 1) % len(self._zoom_levels)
+        z = self._zoom_levels[self._zoom_idx]
+        self.zoom_btn.setText(f"Zoom {z}x")
+        self.timeline.set_zoom(z, self.timeline_scroll.viewport().width())
+
+    def _split_at_playhead(self) -> None:
+        if self.editor.split_at(self.timeline.playhead_ms):
+            self._sync_ui()
+
+    def _toggle_delete_selected(self) -> None:
+        if self.editor.toggle_delete_selected():
+            jump_to = self.editor.next_kept_playback_position(self.timeline.playhead_ms)
+            if jump_to is not None:
+                if self._player is not None:
+                    self._player.setPosition(jump_to)
+                self.timeline.set_playhead(jump_to)
+            self._sync_ui()
+
+    def _undo_edit(self) -> None:
+        if self.editor.undo():
+            self._sync_ui()
 
     def _release_player(self) -> None:
         if self._player is not None:
@@ -664,9 +932,17 @@ class VideoTrimDialog(QDialog):
         if self._audio_output is not None:
             self._audio_output.deleteLater()
             self._audio_output = None
+        try:
+            self._thumb_dir.cleanup()
+        except OSError:
+            pass
 
-    def _accept_trim(self) -> None:
-        self.choice = "trim"
+    def _accept_export(self) -> None:
+        self.segments = self.editor.export_segments()
+        if not self.segments:
+            QMessageBox.warning(self, "Klip kosong", "Pertahankan minimal satu bagian video sebelum mengekspor.")
+            return
+        self.choice = "export"
         self.accept()
 
     def _accept_full(self) -> None:
@@ -1088,11 +1364,11 @@ class MainWindow(QMainWindow):
                 pass
             self._trim_staging_dir = None
 
-    def open_trim_dialog(self, video_path: Path) -> tuple[str, int, int, int]:
+    def open_trim_dialog(self, video_path: Path) -> tuple[str, list[tuple[int, int]], int]:
         dialog = VideoTrimDialog(video_path, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            return dialog.choice, dialog.start_ms, dialog.end_ms, dialog.duration_ms
-        return "cancel", 0, 0, 0
+            return dialog.choice, dialog.segments, dialog.duration_ms
+        return "cancel", [], 0
 
     def _finish_trim_batch(self) -> None:
         saved = list(self._trim_saved_paths)
@@ -1126,12 +1402,14 @@ class MainWindow(QMainWindow):
         final_dest = self._trim_final_destination or self.validated_options()["destination"]
         while self._trim_queue and not self._closing:
             video_path = self._trim_queue.pop(0)
-            choice, start_ms, end_ms, duration_ms = self.open_trim_dialog(video_path)
+            choice, segments, duration_ms = self.open_trim_dialog(video_path)
             if choice == "cancel":
                 self._trim_cancelled_count += 1
                 self.append_log(f"Dibatalkan: {video_path.name}")
                 continue
-            full_clip = choice == "full" or (duration_ms > 0 and start_ms <= 50 and end_ms >= duration_ms - 50)
+            full_clip = choice == "full" or (
+                len(segments) == 1 and duration_ms > 0 and segments[0][0] <= 50 and segments[0][1] >= duration_ms - 50
+            )
             if full_clip:
                 published = engine.publish_staged_file(
                     video_path, final_dest, video_path.stem, video_path.suffix.lstrip("."), self._cancel
@@ -1143,9 +1421,8 @@ class MainWindow(QMainWindow):
                 {
                     "input_path": video_path,
                     "output_dir": final_dest,
-                    "start_ms": start_ms,
-                    "end_ms": end_ms,
-                    "title": f"{video_path.stem}_trim",
+                    "segments": segments,
+                    "title": f"{video_path.stem}_edit",
                     "destination": final_dest,
                 },
                 [],
@@ -1356,8 +1633,8 @@ def main() -> int:
     window.show()
     if smoke:
         # No inspection, clipboard read, directory creation, or backend import.
-        QTimer.singleShot(120, window.close)
-        QTimer.singleShot(1200, app.quit)
+        QTimer.singleShot(80, window.close)
+        QTimer.singleShot(400, app.quit)
     return app.exec()
 
 

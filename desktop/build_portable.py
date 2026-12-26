@@ -50,7 +50,10 @@ def main() -> int:
         "--onefile", "--windowed", "--name", NAME,
         "--distpath", str(dist), "--workpath", str(build / "pyinstaller"),
         "--specpath", str(build), "--icon", str(icon),
-        "--hidden-import", "engine", "--collect-submodules", "yt_dlp",
+        "--hidden-import", "engine",
+        "--hidden-import", "PySide6.QtMultimedia",
+        "--hidden-import", "PySide6.QtMultimediaWidgets",
+        "--collect-submodules", "yt_dlp",
         "--copy-metadata", "yt-dlp", str(ROOT / "main.py"),
     ], cwd=ROOT, check=True)
     executable = dist / f"{NAME}.exe"

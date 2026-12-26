@@ -21,12 +21,12 @@ import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Mp4Muxer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.ui.PlayerView
-import com.google.android.material.slider.RangeSlider
 import org.schabi.newpipe.extractor.MediaFormat as NewPipeMediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -1252,7 +1252,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private sealed interface TrimDecision {
-        data class Trim(val range: TrimRange) : TrimDecision
+        data class Export(val segments: List<TrimRange>) : TrimDecision
         data object SaveFull : TrimDecision
         data object Cancel : TrimDecision
     }
@@ -1338,18 +1338,22 @@ class MainActivity : AppCompatActivity() {
                 is TrimDecision.SaveFull -> withContext(Dispatchers.IO) {
                     publishTempFile(stagedFile, media.fileStem, format, audioOnly = false)
                 }
-                is TrimDecision.Trim -> {
+                is TrimDecision.Export -> {
                     val durationMs = readVideoDurationMs(stagedFile)
-                    if (durationMs > 0L && VideoTrimHelper.isFullClip(durationMs, decision.range)) {
+                    val segments = decision.segments
+                    if (segments.size == 1 && durationMs > 0L && VideoTrimHelper.isFullClip(durationMs, segments[0])) {
                         withContext(Dispatchers.IO) {
                             publishTempFile(stagedFile, media.fileStem, format, audioOnly = false)
                         }
                     } else {
-                        log("> Memotong video: ${VideoTrimHelper.formatTimestamp(decision.range.startMs)} – ${VideoTrimHelper.formatTimestamp(decision.range.endMs)}")
-                        trimVideoWithTransformer(stagedFile, trimmedFile, decision.range)
+                        val summary = segments.joinToString(", ") {
+                            "${VideoTrimHelper.formatTimestamp(it.startMs)}–${VideoTrimHelper.formatTimestamp(it.endMs)}"
+                        }
+                        log("> Mengekspor ${segments.size} klip ($summary)...")
+                        exportTimelineWithTransformer(stagedFile, trimmedFile, segments)
                         withContext(Dispatchers.IO) {
                             val mp4Format = DownloadFormat("mp4", "video/mp4")
-                            publishTempFile(trimmedFile, "${media.fileStem}_trim", mp4Format, audioOnly = false)
+                            publishTempFile(trimmedFile, "${media.fileStem}_edit", mp4Format, audioOnly = false)
                         }
                     }
                 }
@@ -1387,44 +1391,48 @@ class MainActivity : AppCompatActivity() {
 
             val playerView = view.findViewById<PlayerView>(R.id.trimPlayerView)
             val playheadBadge = view.findViewById<TextView>(R.id.trimPlayheadBadge)
-            val totalDurationText = view.findViewById<TextView>(R.id.trimTotalDurationText)
+            val clipSummaryText = view.findViewById<TextView>(R.id.trimClipSummaryText)
             val playPauseButton = view.findViewById<TextView>(R.id.trimPlayPauseButton)
-            val previewSelectionButton = view.findViewById<TextView>(R.id.trimPreviewSelectionButton)
-            val startLabel = view.findViewById<TextView>(R.id.trimStartLabel)
-            val endLabel = view.findViewById<TextView>(R.id.trimEndLabel)
-            val clipLengthLabel = view.findViewById<TextView>(R.id.trimClipLengthLabel)
-            val rangeSlider = view.findViewById<RangeSlider>(R.id.trimRangeSlider)
-            val startMinusBtn = view.findViewById<TextView>(R.id.trimStartMinusBtn)
-            val startPlusBtn = view.findViewById<TextView>(R.id.trimStartPlusBtn)
-            val endMinusBtn = view.findViewById<TextView>(R.id.trimEndMinusBtn)
-            val endPlusBtn = view.findViewById<TextView>(R.id.trimEndPlusBtn)
+            val stepBackButton = view.findViewById<TextView>(R.id.trimStepBackButton)
+            val stepForwardButton = view.findViewById<TextView>(R.id.trimStepForwardButton)
+            val zoomButton = view.findViewById<TextView>(R.id.trimZoomButton)
+            val selectedClipInfo = view.findViewById<TextView>(R.id.trimSelectedClipInfo)
+            val timelineView = view.findViewById<CapCutTimelineView>(R.id.trimTimelineView)
+            val splitBtn = view.findViewById<TextView>(R.id.trimSplitButton)
+            val deleteBtn = view.findViewById<TextView>(R.id.trimDeleteClipButton)
+            val undoBtn = view.findViewById<TextView>(R.id.trimUndoButton)
             val saveCutBtn = view.findViewById<TextView>(R.id.trimSaveCutButton)
             val saveFullBtn = view.findViewById<TextView>(R.id.trimSaveFullButton)
             val cancelBtn = view.findViewById<TextView>(R.id.trimCancelButton)
 
-            var durationMs = initialDurationMs
-            var currentRange = VideoTrimHelper.normalizeRange(durationMs, 0L, durationMs)
-            var previewSelectionOnly = false
+            val editor = VideoTimelineEditor(initialDurationMs)
+            val zoomLevels = floatArrayOf(1f, 2f, 4f)
+            var zoomIndex = 0
+            var userScrubbing = false
 
-            fun syncLabels() {
-                totalDurationText.text = VideoTrimHelper.formatTimestamp(durationMs)
-                startLabel.text = "MULAI: ${VideoTrimHelper.formatTimestamp(currentRange.startMs)}"
-                endLabel.text = "AKHIR: ${VideoTrimHelper.formatTimestamp(currentRange.endMs)}"
-                clipLengthLabel.text = "DURASI: ${VideoTrimHelper.formatTimestamp(currentRange.durationMs)}"
-            }
+            timelineView.editor = editor
+            timelineView.loadThumbnails(videoFile, initialDurationMs, count = 12)
 
-            fun configureSlider(newDurationMs: Long, resetHandles: Boolean) {
-                durationMs = newDurationMs.coerceAtLeast(1000L)
-                currentRange = if (resetHandles) {
-                    VideoTrimHelper.normalizeRange(durationMs, 0L, durationMs)
-                } else {
-                    VideoTrimHelper.normalizeRange(durationMs, currentRange.startMs, currentRange.endMs)
+            fun syncTimelineUi(currentPosMs: Long = timelineView.playheadMs) {
+                val keptMs = editor.keptDurationMs()
+                clipSummaryText.text = "AKTIF: ${VideoTrimHelper.formatTimestamp(keptMs)} / ${VideoTrimHelper.formatTimestamp(editor.durationMs)}"
+                val clip = editor.selectedClip()
+                if (clip != null) {
+                    val stateLabel = if (clip.deleted) "DIHAPUS" else "DISIMPAN"
+                    selectedClipInfo.text = "KLIP #${editor.selectedClipIndex + 1}: " +
+                        "${VideoTrimHelper.formatTimestamp(clip.startMs)} – ${VideoTrimHelper.formatTimestamp(clip.endMs)} ($stateLabel)"
+                    deleteBtn.text = if (clip.deleted) "♻ PULIHKAN" else "🗑 HAPUS"
                 }
-                rangeSlider.valueFrom = 0f
-                rangeSlider.valueTo = durationMs.toFloat()
-                rangeSlider.setMinSeparationValue(minOf(VideoTrimHelper.MIN_CLIP_DURATION_MS, durationMs).toFloat())
-                rangeSlider.values = listOf(currentRange.startMs.toFloat(), currentRange.endMs.toFloat())
-                syncLabels()
+                val canSplit = editor.canSplitAt(currentPosMs)
+                splitBtn.alpha = if (canSplit) 1f else 0.45f
+                splitBtn.isEnabled = canSplit
+                val canDel = editor.canToggleDeleteSelected()
+                deleteBtn.alpha = if (canDel) 1f else 0.45f
+                deleteBtn.isEnabled = canDel
+                val canUndo = editor.canUndo()
+                undoBtn.alpha = if (canUndo) 1f else 0.45f
+                undoBtn.isEnabled = canUndo
+                timelineView.invalidate()
             }
 
             val player = ExoPlayer.Builder(this).build()
@@ -1433,67 +1441,108 @@ class MainActivity : AppCompatActivity() {
             player.setMediaItem(MediaItem.fromUri(Uri.fromFile(videoFile)))
             player.prepare()
             player.playWhenReady = true
-            configureSlider(initialDurationMs, resetHandles = true)
+            syncTimelineUi(0L)
 
             val handler = android.os.Handler(mainLooper)
             val ticker = object : Runnable {
                 override fun run() {
                     if (!dialog.isShowing) return
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    playheadBadge.text = VideoTrimHelper.formatTimestamp(pos)
-                    if (previewSelectionOnly && pos >= currentRange.endMs) {
-                        player.seekTo(currentRange.startMs)
+                    val rawPos = player.currentPosition.coerceIn(0L, editor.durationMs)
+                    if (!userScrubbing && player.isPlaying) {
+                        val jumpTo = editor.nextKeptPlaybackPosition(rawPos)
+                        if (jumpTo != null) {
+                            player.seekTo(jumpTo)
+                            timelineView.playheadMs = jumpTo
+                        } else {
+                            timelineView.playheadMs = rawPos
+                        }
                     }
+                    val shown = timelineView.playheadMs
+                    playheadBadge.text = "${VideoTrimHelper.formatTimestamp(shown)} / ${VideoTrimHelper.formatTimestamp(editor.durationMs)}"
                     playPauseButton.text = if (player.isPlaying) "⏸ JEDA" else "▶ PUTAR"
-                    handler.postDelayed(this, 100L)
+                    val canSplit = editor.canSplitAt(shown)
+                    splitBtn.alpha = if (canSplit) 1f else 0.45f
+                    splitBtn.isEnabled = canSplit
+                    handler.postDelayed(this, 80L)
                 }
             }
 
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY && player.duration > 0L && player.duration != durationMs) {
-                        configureSlider(player.duration, resetHandles = VideoTrimHelper.isFullClip(durationMs, currentRange))
+                    if (playbackState == Player.STATE_READY && player.duration > 0L && player.duration != editor.durationMs) {
+                        editor.resetDuration(player.duration)
+                        timelineView.loadThumbnails(videoFile, editor.durationMs, count = 12)
+                        syncTimelineUi(0L)
                     }
                 }
             })
 
-            rangeSlider.addOnChangeListener { slider, _, fromUser ->
-                if (!fromUser) return@addOnChangeListener
-                val values = slider.values
-                if (values.size >= 2) {
-                    val prevStart = currentRange.startMs
-                    currentRange = VideoTrimHelper.normalizeRange(durationMs, values[0].toLong(), values[1].toLong())
-                    syncLabels()
-                    val seekTarget = if (currentRange.startMs != prevStart) currentRange.startMs else currentRange.endMs
-                    player.seekTo(seekTarget)
+            timelineView.onScrub = { ms, _ ->
+                userScrubbing = true
+                player.pause()
+                player.seekTo(ms)
+                editor.selectClipAt(ms)
+                syncTimelineUi(ms)
+                userScrubbing = false
+            }
+            timelineView.onClipTapped = {
+                syncTimelineUi(timelineView.playheadMs)
+            }
+
+            playPauseButton.setOnClickListener {
+                if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    val jumpTo = editor.nextKeptPlaybackPosition(timelineView.playheadMs)
+                    if (jumpTo != null) {
+                        player.seekTo(jumpTo)
+                        timelineView.playheadMs = jumpTo
+                    }
+                    player.play()
                 }
             }
 
-            fun nudge(deltaStart: Long, deltaEnd: Long) {
-                previewSelectionOnly = false
-                currentRange = VideoTrimHelper.normalizeRange(
-                    durationMs,
-                    currentRange.startMs + deltaStart,
-                    currentRange.endMs + deltaEnd
-                )
-                rangeSlider.values = listOf(currentRange.startMs.toFloat(), currentRange.endMs.toFloat())
-                syncLabels()
-                player.seekTo(if (deltaStart != 0L) currentRange.startMs else currentRange.endMs)
+            fun stepBy(deltaMs: Long) {
+                player.pause()
+                val next = (timelineView.playheadMs + deltaMs).coerceIn(0L, editor.durationMs)
+                player.seekTo(next)
+                timelineView.playheadMs = next
+                editor.selectClipAt(next)
+                syncTimelineUi(next)
             }
 
-            startMinusBtn.setOnClickListener { nudge(-1000L, 0L) }
-            startPlusBtn.setOnClickListener { nudge(1000L, 0L) }
-            endMinusBtn.setOnClickListener { nudge(0L, -1000L) }
-            endPlusBtn.setOnClickListener { nudge(0L, 1000L) }
+            stepBackButton.setOnClickListener { stepBy(-500L) }
+            stepForwardButton.setOnClickListener { stepBy(500L) }
 
-            playPauseButton.setOnClickListener {
-                previewSelectionOnly = false
-                if (player.isPlaying) player.pause() else player.play()
+            zoomButton.setOnClickListener {
+                zoomIndex = (zoomIndex + 1) % zoomLevels.size
+                val factor = zoomLevels[zoomIndex]
+                timelineView.zoomFactor = factor
+                zoomButton.text = "ZOOM ${factor.toInt()}x"
             }
-            previewSelectionButton.setOnClickListener {
-                previewSelectionOnly = true
-                player.seekTo(currentRange.startMs)
-                player.play()
+
+            splitBtn.setOnClickListener {
+                val pos = timelineView.playheadMs
+                if (editor.splitAt(pos)) {
+                    syncTimelineUi(pos)
+                }
+            }
+
+            deleteBtn.setOnClickListener {
+                if (editor.toggleDeleteSelected()) {
+                    val jumpTo = editor.nextKeptPlaybackPosition(timelineView.playheadMs)
+                    if (jumpTo != null) {
+                        player.seekTo(jumpTo)
+                        timelineView.playheadMs = jumpTo
+                    }
+                    syncTimelineUi(timelineView.playheadMs)
+                }
+            }
+
+            undoBtn.setOnClickListener {
+                if (editor.undo()) {
+                    syncTimelineUi(timelineView.playheadMs)
+                }
             }
 
             fun finishWith(decision: TrimDecision) {
@@ -1501,7 +1550,14 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
 
-            saveCutBtn.setOnClickListener { finishWith(TrimDecision.Trim(currentRange)) }
+            saveCutBtn.setOnClickListener {
+                val segments = editor.exportSegments()
+                if (segments.isEmpty()) {
+                    Toast.makeText(this, "Minimal 1 klip harus dipertahankan.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                finishWith(TrimDecision.Export(segments))
+            }
             saveFullBtn.setOnClickListener { finishWith(TrimDecision.SaveFull) }
             cancelBtn.setOnClickListener { finishWith(TrimDecision.Cancel) }
             dialog.setOnCancelListener { finishWith(TrimDecision.Cancel) }
@@ -1521,28 +1577,51 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasAudioTrack(file: File): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            (0 until extractor.trackCount).any { idx ->
+                val mime = extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME).orEmpty()
+                mime.startsWith("audio/")
+            }
+        } catch (_: Exception) {
+            true
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
     @OptIn(UnstableApi::class)
-    private suspend fun trimVideoWithTransformer(
+    private suspend fun exportTimelineWithTransformer(
         inputFile: File,
         outputFile: File,
-        range: TrimRange
+        segments: List<TrimRange>
     ) = withContext(Dispatchers.Main) {
         progressBar.isIndeterminate = false
         progressBar.max = 100
         progressBar.progress = 0
-        percentTextView.text = "POTONG 0%"
-        statusTextView.text = "> Memotong presisi dengan Media3 Transformer..."
+        percentTextView.text = "EKSPOR 0%"
+        statusTextView.text = "> Mengekspor ${segments.size} klip dengan Media3 Transformer..."
 
-        val mediaItem = MediaItem.Builder()
-            .setUri(Uri.fromFile(inputFile))
-            .setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(range.startMs)
-                    .setEndPositionMs(range.endMs)
-                    .build()
-            )
-            .build()
-        val editedMediaItem = EditedMediaItem.Builder(mediaItem).build()
+        val editedItems = segments.map { segment ->
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.fromFile(inputFile))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(segment.startMs)
+                        .setEndPositionMs(segment.endMs)
+                        .build()
+                )
+                .build()
+            EditedMediaItem.Builder(mediaItem).build()
+        }
+        val sequence = if (hasAudioTrack(inputFile)) {
+            EditedMediaItemSequence.withAudioAndVideoFrom(editedItems)
+        } else {
+            EditedMediaItemSequence.withVideoFrom(editedItems)
+        }
+        val composition = Composition.Builder(sequence).build()
 
         suspendCancellableCoroutine<Unit> { continuation ->
             val handler = android.os.Handler(mainLooper)
@@ -1555,7 +1634,7 @@ class MainActivity : AppCompatActivity() {
                     if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                         val pct = progressHolder.progress.coerceIn(0, 99)
                         progressBar.progress = pct
-                        percentTextView.text = "POTONG $pct%"
+                        percentTextView.text = "EKSPOR $pct%"
                     }
                     handler.postDelayed(this, 150L)
                 }
@@ -1566,7 +1645,7 @@ class MainActivity : AppCompatActivity() {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         handler.removeCallbacks(poller)
                         progressBar.progress = 100
-                        percentTextView.text = "POTONG 100%"
+                        percentTextView.text = "EKSPOR 100%"
                         if (continuation.isActive) continuation.resume(Unit)
                     }
 
@@ -1578,7 +1657,7 @@ class MainActivity : AppCompatActivity() {
                         handler.removeCallbacks(poller)
                         if (continuation.isActive) {
                             continuation.resumeWith(
-                                Result.failure(IOException("Gagal memotong video: ${exportException.message ?: "ExportError"}", exportException))
+                                Result.failure(IOException("Gagal mengekspor video: ${exportException.message ?: "ExportError"}", exportException))
                             )
                         }
                     }
@@ -1590,7 +1669,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching { transformer.cancel() }
             }
 
-            transformer.start(editedMediaItem, outputFile.absolutePath)
+            transformer.start(composition, outputFile.absolutePath)
             handler.post(poller)
         }
     }

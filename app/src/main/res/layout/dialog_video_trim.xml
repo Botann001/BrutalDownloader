@@ -10,8 +10,9 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:padding="14dp">
 
+        <!-- Header -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -28,7 +29,7 @@
                 android:paddingTop="4dp"
                 android:paddingEnd="10dp"
                 android:paddingBottom="4dp"
-                android:text="PREVIEW &amp; POTONG VIDEO"
+                android:text="TIMELINE POTONG"
                 android:textColor="@color/brutalPopText"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -39,20 +40,21 @@
                 android:layout_weight="1" />
 
             <TextView
-                android:id="@+id/trimTotalDurationText"
+                android:id="@+id/trimClipSummaryText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
-                android:text="00:00.0"
+                android:text="AKTIF: 00:00.0"
                 android:textColor="@color/brutalInk"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- Video Preview Frame -->
         <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="240dp"
-            android:layout_marginBottom="12dp"
+            android:layout_height="220dp"
+            android:layout_marginBottom="10dp"
             android:background="#000000"
             android:padding="2dp">
 
@@ -74,25 +76,25 @@
                 android:paddingTop="3dp"
                 android:paddingEnd="8dp"
                 android:paddingBottom="3dp"
-                android:text="00:00.0"
+                android:text="00:00.0 / 00:00.0"
                 android:textColor="#C6FF3D"
                 android:textSize="11sp"
                 android:textStyle="bold" />
         </FrameLayout>
 
-        <!-- Playback & Loop Preview Row -->
+        <!-- Transport + Fine Scrub + Zoom -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
+            android:layout_marginBottom="10dp"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/trimPlayPauseButton"
                 android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1.2"
                 android:background="@drawable/brutal_btn_white_sm"
                 android:clickable="true"
                 android:focusable="true"
@@ -104,163 +106,161 @@
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/trimPreviewSelectionButton"
+                android:id="@+id/trimStepBackButton"
+                android:layout_width="48dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/brutal_btn_white_sm"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:text="-0.5s"
+                android:textColor="@color/brutalInk"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/trimStepForwardButton"
+                android:layout_width="48dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/brutal_btn_white_sm"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:text="+0.5s"
+                android:textColor="@color/brutalInk"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/trimZoomButton"
                 android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1.3"
+                android:layout_height="40dp"
+                android:layout_weight="0.8"
+                android:background="@drawable/brutal_btn_pop_sm"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:text="ZOOM 1x"
+                android:textColor="@color/brutalPopText"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- CapCut Visual Filmstrip Timeline -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/brutal_card_background"
+            android:orientation="vertical"
+            android:padding="10dp">
+
+            <TextView
+                android:id="@+id/trimSelectedClipInfo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:fontFamily="monospace"
+                android:text="KLIP #1: 00:00.0 – 00:00.0 (DISIMPAN)"
+                android:textColor="@color/brutalAccent"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <HorizontalScrollView
+                android:id="@+id/trimTimelineScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="horizontal">
+
+                <com.example.downloader.CapCutTimelineView
+                    android:id="@+id/trimTimelineView"
+                    android:layout_width="wrap_content"
+                    android:layout_height="104dp" />
+            </HorizontalScrollView>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:text="Geser garis ke detik tujuan, ketuk BAGI lalu pilih segmen &amp; ketuk HAPUS."
+                android:textColor="@color/brutalMuted"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- CapCut Edit Bar: Split / Delete-Restore / Undo -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/trimSplitButton"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
                 android:background="@drawable/brutal_btn_pop_sm"
                 android:clickable="true"
                 android:focusable="true"
                 android:fontFamily="sans-serif-black"
                 android:gravity="center"
-                android:text="▶ PUTAR POTONGAN"
+                android:text="✂ BAGI"
                 android:textColor="@color/brutalPopText"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/trimDeleteClipButton"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/brutal_btn_white_sm"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-black"
+                android:gravity="center"
+                android:text="🗑 HAPUS"
+                android:textColor="@color/brutalInk"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/trimUndoButton"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_weight="0.85"
+                android:background="@drawable/brutal_btn_white_sm"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-black"
+                android:gravity="center"
+                android:text="↩ UNDO"
+                android:textColor="@color/brutalInk"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Range Slider Card -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="14dp"
-            android:background="@drawable/brutal_card_background"
-            android:orientation="vertical"
-            android:padding="12dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="4dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/trimStartLabel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFamily="monospace"
-                    android:text="MULAI: 00:00.0"
-                    android:textColor="@color/brutalInk"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/trimClipLengthLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:text="DURASI: 00:00.0"
-                    android:textColor="@color/brutalAccent"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/trimEndLabel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFamily="monospace"
-                    android:gravity="end"
-                    android:text="AKHIR: 00:00.0"
-                    android:textColor="@color/brutalInk"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <com.google.android.material.slider.RangeSlider
-                android:id="@+id/trimRangeSlider"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                app:thumbColor="@color/brutalAccent"
-                app:trackColorActive="@color/brutalPop"
-                app:trackColorInactive="@color/brutalMuted" />
-
-            <!-- Fine 1s / 0.5s Nudgers -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/trimStartMinusBtn"
-                    android:layout_width="40dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:background="@drawable/brutal_btn_white_sm"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:text="-1s"
-                    android:textColor="@color/brutalInk"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/trimStartPlusBtn"
-                    android:layout_width="40dp"
-                    android:layout_height="34dp"
-                    android:background="@drawable/brutal_btn_white_sm"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:text="+1s"
-                    android:textColor="@color/brutalInk"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <View
-                    android:layout_width="0dp"
-                    android:layout_height="1dp"
-                    android:layout_weight="1" />
-
-                <TextView
-                    android:id="@+id/trimEndMinusBtn"
-                    android:layout_width="40dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:background="@drawable/brutal_btn_white_sm"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:text="-1s"
-                    android:textColor="@color/brutalInk"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/trimEndPlusBtn"
-                    android:layout_width="40dp"
-                    android:layout_height="34dp"
-                    android:background="@drawable/brutal_btn_white_sm"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:text="+1s"
-                    android:textColor="@color/brutalInk"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Primary Action: Trim & Save -->
+        <!-- Primary Action: Export & Save -->
         <TextView
             android:id="@+id/trimSaveCutButton"
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:layout_marginBottom="10dp"
+            android:layout_marginBottom="8dp"
             android:background="@drawable/brutal_button_background"
             android:clickable="true"
             android:focusable="true"
             android:fontFamily="sans-serif-black"
             android:gravity="center"
             android:letterSpacing="0.05"
-            android:text="✂ POTONG &amp; SIMPAN"
+            android:text="✓ EKSPOR &amp; SIMPAN"
             android:textColor="#FFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -274,7 +274,7 @@
             <TextView
                 android:id="@+id/trimSaveFullButton"
                 android:layout_width="0dp"
-                android:layout_height="46dp"
+                android:layout_height="44dp"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1.2"
                 android:background="@drawable/brutal_btn_pop_sm"
@@ -290,7 +290,7 @@
             <TextView
                 android:id="@+id/trimCancelButton"
                 android:layout_width="0dp"
-                android:layout_height="46dp"
+                android:layout_height="44dp"
                 android:layout_weight="0.8"
                 android:background="@drawable/brutal_btn_white_sm"
                 android:clickable="true"

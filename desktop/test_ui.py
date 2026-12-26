@@ -20,7 +20,15 @@ if HAS_QT:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication, QDialog
-    from main import MainWindow, MediaSelectionDialog, STYLE, Worker, clean_message, normalize_download_url
+    from main import (
+        MainWindow,
+        MediaSelectionDialog,
+        STYLE,
+        VideoTimelineEditor,
+        Worker,
+        clean_message,
+        normalize_download_url,
+    )
 
 
 @dataclass(frozen=True)
@@ -311,6 +319,17 @@ class UiTests(unittest.TestCase):
 
     def test_trim_workflow_stages_opens_dialog_and_trims(self):
         self.assertTrue(self.window.trim_mode.isChecked())
+
+        ed = VideoTimelineEditor(20_000)
+        self.assertTrue(ed.split_at(5_000))
+        self.assertTrue(ed.split_at(10_000))
+        ed.select_clip_at(7_000)
+        self.assertTrue(ed.toggle_delete_selected())
+        self.assertEqual(ed.export_segments(), [(0, 5_000), (10_000, 20_000)])
+        self.assertEqual(ed.next_kept_playback_position(6_000), 10_000)
+        self.assertTrue(ed.undo())
+        self.assertTrue(ed.is_full_original())
+
         engine = fake_engine()
         item = MediaItem("https://example.com/media", "Clip", "video", "direct")
         final_dest = Path(self._temp_dir.name) / "dest"
@@ -326,29 +345,29 @@ class UiTests(unittest.TestCase):
             staged.write_bytes(b"video")
             return [staged]
 
-        trim_calls = []
+        export_calls = []
 
-        def trim_video(input_path, output_dir, start_ms, end_ms, cancel, progress, log, title=None):
-            trim_calls.append((Path(input_path), Path(output_dir), start_ms, end_ms, title))
+        def export_timeline(input_path, output_dir, segments, cancel, progress, log, title=None):
+            export_calls.append((Path(input_path), Path(output_dir), list(segments), title))
             output_dir.mkdir(parents=True, exist_ok=True)
-            out = output_dir / "clip_trim.mp4"
-            out.write_bytes(b"trimmed")
+            out = output_dir / "clip_edit.mp4"
+            out.write_bytes(b"edited")
             return out
 
         engine.download_media = download
-        engine.trim_video = trim_video
+        engine.export_timeline = export_timeline
 
         with patch.dict(sys.modules, {"engine": engine}), \
-             patch.object(self.window, "open_trim_dialog", return_value=("trim", 1000, 4000, 10000)) as mocked_trim_dlg:
+             patch.object(self.window, "open_trim_dialog", return_value=("export", [(0, 2000), (5000, 8000)], 10000)) as mocked_trim_dlg:
             self.window.download_selected()
             self.wait_until(lambda: self.window._thread is None and self.window.status.text() == "SELESAI")
 
         mocked_trim_dlg.assert_called_once()
-        self.assertEqual(len(trim_calls), 1)
-        self.assertEqual(trim_calls[0][1], final_dest)
-        self.assertEqual((trim_calls[0][2], trim_calls[0][3]), (1000, 4000))
+        self.assertEqual(len(export_calls), 1)
+        self.assertEqual(export_calls[0][1], final_dest)
+        self.assertEqual(export_calls[0][2], [(0, 2000), (5000, 8000)])
         self.assertEqual(self.window.status.text(), "SELESAI")
-        self.assertIn("clip_trim.mp4", self.window.console.toPlainText())
+        self.assertIn("clip_edit.mp4", self.window.console.toPlainText())
 
     def test_cli_smoke_is_offline_and_exits_within_two_seconds(self):
         result = subprocess.run(
