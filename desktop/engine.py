@@ -129,19 +129,21 @@ class _Session(requests.Session):
 
 
 @contextmanager
-def _response(method, url, cancel, **kwargs):
+def _response(method, url, cancel, session=None, **kwargs):
     _check(cancel)
     _url(url)
     headers = {'User-Agent': _UA, **kwargs.pop('headers', {})}
-    with _Session() as session:
+    own_session = _Session() if session is None else None
+    active_session = own_session or session
+    try:
         for _ in range(11):
             _check(cancel)
             request = requests.Request(method, url, headers=headers, **kwargs)
-            prepared = session.prepare_request(request)
+            prepared = active_session.prepare_request(request)
             # Preserve signed path/query bytes, including percent-escape case.
             prepared.url = url
-            settings = session.merge_environment_settings(url, {}, True, None, None)
-            with session.send(prepared, timeout=_TIMEOUT, allow_redirects=False, **settings) as response:
+            settings = active_session.merge_environment_settings(url, {}, True, None, None)
+            with active_session.send(prepared, timeout=_TIMEOUT, allow_redirects=False, **settings) as response:
                 _check(cancel)
                 response.raise_for_status()
                 _url(response.url)
@@ -156,7 +158,10 @@ def _response(method, url, cancel, **kwargs):
                     continue
                 yield response
                 return
-    raise DownloadError('Too many redirects')
+        raise DownloadError('Too many redirects')
+    finally:
+        if own_session is not None:
+            own_session.close()
 
 
 def _body(response, cancel):
@@ -363,6 +368,109 @@ def _instagram(options, cancel, log):
         _check(cancel)
         log('curl-x returned no usable media; trying yt-dlp for Instagram.')
     return _inspect_ytdlp(options, cancel, log)
+
+
+def _twitter_video_downloader_tokens(html):
+    csrf = None
+    gql = None
+    for tag in re.findall(r'<input\b[^>]*>', html, re.IGNORECASE):
+        attrs = {k.lower(): v for k, v in re.findall(r'([a-zA-Z0-9_-]+)\s*=\s*["\']([^"\']*)["\']', tag)}
+        if attrs.get('name') == 'csrfmiddlewaretoken' and attrs.get('value'):
+            csrf = attrs['value']
+        elif attrs.get('name') == 'gql' and attrs.get('value'):
+            gql = attrs['value']
+    if not csrf:
+        raise DownloadError('twittervideodownloader.com did not return a CSRF token')
+    return csrf, gql
+
+
+class _TwitterAnchors(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+        self.anchor = None
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script', 'style'):
+            self.hidden += 1
+        if not self.hidden and tag == 'a':
+            self.anchor = (dict(reversed(attrs)), [])
+
+    def handle_data(self, data):
+        if self.anchor and not self.hidden:
+            self.anchor[1].append(data)
+
+    def handle_endtag(self, tag):
+        if tag in ('script', 'style'):
+            self.hidden = max(0, self.hidden - 1)
+        if tag == 'a' and self.anchor and not self.hidden:
+            attrs, text = self.anchor
+            self.anchor = None
+            self.links.append((attrs, ' '.join(text)))
+
+
+def _twitter_video_downloader_parse(html, options):
+    parser = _TwitterAnchors()
+    parser.feed(html)
+    groups = {}
+    for attrs, text in parser.links:
+        href = (attrs.get('href') or '').strip()
+        if not href:
+            continue
+        try:
+            _url(href)
+        except DownloadError:
+            continue
+        parsed = urlsplit(href)
+        if parsed.scheme.lower() != 'https' or not (parsed.hostname or '').lower().endswith('twimg.com'):
+            continue
+        label = ' '.join((attrs.get('data-filename', ''), text, parsed.path))
+        dim_match = re.search(r'(\d{2,5})\s*[xX]\s*(\d{2,5})', label)
+        width = int(dim_match[1]) if dim_match else 0
+        height = int(dim_match[2]) if dim_match else 0
+        media_match = re.search(r'/(?:amplify_video|ext_tw_video|tweet_video)/(\d+)/', parsed.path)
+        group_key = media_match[1] if media_match else re.sub(r'\d{2,5}[xX]\d{2,5}', '', parsed.path)
+        bucket = groups.setdefault(group_key, [])
+        if all(existing[2] != href for existing in bucket):
+            bucket.append((height, width, href))
+
+    if not groups:
+        raise DownloadError('twittervideodownloader.com returned no downloadable X/Twitter video')
+
+    target = None if options.quality == 'BEST' else int(options.quality)
+    results = []
+    for index, variants in enumerate(groups.values(), 1):
+        ordered = sorted(variants, key=lambda item: (item[0], item[1]), reverse=True)
+        if target is None:
+            chosen = ordered[0]
+        else:
+            below = [item for item in ordered if 0 < item[0] <= target]
+            chosen = below[0] if below else ordered[-1]
+        height, width, url = chosen
+        dim_note = f' [{width}x{height}]' if width > 0 and height > 0 else ''
+        results.append(MediaItem(url, f'Twitter_X_{index:02d}{dim_note}', 'video', 'direct', index))
+    return results
+
+
+def _twitter(options, cancel, log):
+    log('yt-dlp failed for X/Twitter; sending the public post URL to third-party twittervideodownloader.com.')
+    browser_ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
+    get_headers = {'User-Agent': browser_ua}
+    post_headers = {
+        'User-Agent': browser_ua,
+        'Origin': 'https://twittervideodownloader.com',
+        'Referer': 'https://twittervideodownloader.com/en',
+    }
+    with _Session() as session:
+        with _response('GET', 'https://twittervideodownloader.com/en', cancel, session=session, headers=get_headers) as page:
+            csrf, gql = _twitter_video_downloader_tokens(_body(page, cancel))
+        payload = {'csrfmiddlewaretoken': csrf, 'tweet': options.url}
+        if gql:
+            payload['gql'] = gql
+        with _response('POST', 'https://twittervideodownloader.com/download', cancel, session=session,
+                       data=payload, headers=post_headers) as response:
+            return _twitter_video_downloader_parse(_body(response, cancel), options)
 
 
 def _signature(data):
@@ -611,6 +719,14 @@ def inspect_media(options: DownloadOptions, cancel: threading.Event,
             return _direct_inspect(options, cancel, log)
         if platform == 'INSTAGRAM' and not options.audio_only:
             return _instagram(options, cancel, log)
+        if platform == 'TWITTER / X' and not options.audio_only:
+            try:
+                return _inspect_ytdlp(options, cancel, log)
+            except DownloadCancelled:
+                raise
+            except (DownloadError, yt_dlp.utils.DownloadError):
+                _check(cancel)
+                return _twitter(options, cancel, log)
         return _inspect_ytdlp(options, cancel, log)
     except DownloadError:
         raise

@@ -740,6 +740,48 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result[0].suffix, '.mp4')
         self.assertEqual(result[0].read_bytes(), MP4)
 
+    def test_twitter_fallback_to_twittervideodownloader_when_ytdlp_fails(self):
+        page_html = (
+            '<form action="/download" method="post">'
+            '<input type="hidden" name="csrfmiddlewaretoken" value="csrf_tok_1">'
+            '<input value="gql_tok_2" name="gql" type="hidden">'
+            '</form>'
+        ).encode('utf-8')
+        result_html = (
+            '<div class="card-header">Video 1</div>'
+            '<a href="https://video.twimg.com/amplify_video/99/vid/avc1/360x270/lo.mp4?tag=29" data-filename="360x270: mp4">Download 360x270: mp4</a>'
+            '<a href="https://video.twimg.com/amplify_video/99/vid/avc1/960x720/hi.mp4?tag=29" data-filename="960x720: mp4">Download 960x720: mp4</a>'
+        ).encode('utf-8')
+
+        seen = []
+
+        def fake_send(request, **kwargs):
+            seen.append((request.method, request.url, request.body))
+            if request.url == 'https://twittervideodownloader.com/en':
+                return Response(page_html, mime='text/html', url=request.url)
+            if request.url == 'https://twittervideodownloader.com/download':
+                return Response(result_html, mime='text/html', url=request.url)
+            raise AssertionError(f'Unexpected URL {request.url}')
+
+        self.ydl.side_effect = yt_dlp.utils.DownloadError('No video could be found in this tweet')
+        self.send.side_effect = fake_send
+        tweet_url = 'https://x.com/example/status/2136772465091371131'
+
+        items_best = self.inspect(self.options(tweet_url, quality='BEST'))
+        self.assertEqual(len(items_best), 1)
+        self.assertEqual(items_best[0].source, 'direct')
+        self.assertEqual(items_best[0].url, 'https://video.twimg.com/amplify_video/99/vid/avc1/960x720/hi.mp4?tag=29')
+        self.assertIn('twittervideodownloader.com', self.log.call_args_list[-1].args[0])
+        self.assertEqual([call[1] for call in seen], [
+            'https://twittervideodownloader.com/en',
+            'https://twittervideodownloader.com/download',
+        ])
+        self.assertIn('csrfmiddlewaretoken=csrf_tok_1', seen[1][2])
+        self.assertIn('gql=gql_tok_2', seen[1][2])
+
+        items_360 = self.inspect(self.options(tweet_url, quality='360'))
+        self.assertEqual(items_360[0].url, 'https://video.twimg.com/amplify_video/99/vid/avc1/360x270/lo.mp4?tag=29')
+
 
 REAL_SEND = requests.Session.send
 REAL_YDL = yt_dlp.YoutubeDL

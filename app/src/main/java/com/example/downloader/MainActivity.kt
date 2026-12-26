@@ -601,11 +601,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Fallback: TwitSave
+        // Fallback: TwitSave, then TwitterVideoDownloader (handles age/sensitive-gated X videos)
+        try {
+            return resolveTwitterTwitSaveFallback(cleanUrl, tweetId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+
         return try {
-            resolveTwitterTwitSaveFallback(cleanUrl, tweetId)
+            resolveTwitterVideoDownloaderFallback(cleanUrl, tweetId, resolution)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            throw IOException("Gagal mengekstrak Twitter/X: ${lastException?.message ?: e.message}", lastException ?: e)
+            val detail = lastException?.message ?: e.message ?: "Unknown error"
+            val hint = if (detail.contains("HTTP 404") || detail.contains("unavailable", ignoreCase = true)) {
+                "Postingan Twitter/X tidak tersedia (mungkin akun diproteksi/private, dihapus, atau membutuhkan login)."
+            } else {
+                "Gagal mengekstrak Twitter/X: $detail"
+            }
+            throw IOException(hint, e)
         }
     }
 
@@ -633,6 +648,62 @@ class MainActivity : AppCompatActivity() {
                     1
                 )
             )
+        }
+    }
+
+    private suspend fun resolveTwitterVideoDownloaderFallback(
+        url: String,
+        tweetId: String,
+        resolution: String
+    ): List<MediaResult> {
+        val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        val getReq = Request.Builder()
+            .url("https://twittervideodownloader.com/en")
+            .header("User-Agent", ua)
+            .build()
+        val (tokens, cookieHeader) = withResponse(getReq) { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code} dari TwitterVideoDownloader")
+            val html = response.body?.string().orEmpty()
+            val parsed = TwitterVideoDownloaderParser.parseFormTokens(html)
+            val cookies = response.headers("Set-Cookie")
+                .mapNotNull { it.substringBefore(';').trim().takeIf { pair -> pair.contains('=') } }
+                .joinToString("; ")
+            parsed to cookies
+        }
+
+        val formBuilder = FormBody.Builder()
+            .add("csrfmiddlewaretoken", tokens.csrfToken)
+            .add("tweet", url)
+        tokens.gqlToken?.let { formBuilder.add("gql", it) }
+
+        val postBuilder = Request.Builder()
+            .url("https://twittervideodownloader.com/download")
+            .post(formBuilder.build())
+            .header("User-Agent", ua)
+            .header("Referer", "https://twittervideodownloader.com/en")
+            .header("Origin", "https://twittervideodownloader.com")
+        if (cookieHeader.isNotBlank()) {
+            postBuilder.header("Cookie", cookieHeader)
+        }
+
+        return withResponse(postBuilder.build()) { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code} dari TwitterVideoDownloader")
+            val html = response.body?.string().orEmpty()
+            val choices = TwitterVideoDownloaderParser.parseVideos(html, resolution)
+            choices.map { choice ->
+                val desc = if (choice.width > 0 && choice.height > 0) {
+                    "Video Twitter/X [${choice.width}x${choice.height}]"
+                } else {
+                    "Video Twitter/X [HD]"
+                }
+                MediaResult(
+                    choice.url,
+                    "Twitter_${tweetId}_${choice.videoIndex.toString().padStart(2, '0')}",
+                    desc,
+                    InstagramMediaKind.VIDEO,
+                    choice.videoIndex
+                )
+            }
         }
     }
 

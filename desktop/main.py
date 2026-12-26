@@ -501,7 +501,7 @@ class MainWindow(QMainWindow):
         url_row.addWidget(self.paste)
         url_row.addWidget(self.clear)
         url_card_layout.addLayout(url_row)
-        url_card_layout.addWidget(label("Inspeksi/unduh dapat mengirim URL ke resolver pihak ketiga SnapSave / curl-x.", "muted", True))
+        url_card_layout.addWidget(label("Inspeksi/unduh dapat mengirim URL ke resolver pihak ketiga SnapSave / curl-x / TwitterVideoDownloader.", "muted", True))
         layout.addWidget(url_card)
 
         options_card = QFrame()
@@ -913,7 +913,7 @@ class MainWindow(QMainWindow):
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText("BRUTAL DOWNLOADER\n\n"
                     "Inspeksi dan unduhan mengakses jaringan. URL dapat dikirim ke resolver pihak ketiga "
-                    "SnapSave / curl-x; kebijakan privasi dan batas layanan mereka berlaku. "
+                    "SnapSave / curl-x / TwitterVideoDownloader; kebijakan privasi dan batas layanan mereka berlaku. "
                     "Jangan masukkan URL privat atau URL bertoken sensitif.\n\n"
                     "Backend memakai sumber langsung atau yt-dlp, sesuai platform dan dependensi. "
                     "Deteksi modul bukan jaminan layanan tersedia.\n\n"
